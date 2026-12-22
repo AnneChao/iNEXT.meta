@@ -5,12 +5,14 @@
   Phylogenetic tree for spider abundance data
 }
 \description{
-  This dataset includes a phylogenetic tree for species listed in the
-  \code{Spider_abundance_data} dataset.
+  A phylogenetic tree spanning all observed species in the
+  \code{\link{Spider}} dataset, used for phylogenetic
+  diversity (PD) analysis.
 }
 \usage{data(Spider_tree)}
 \format{
-  \code{Spider_tree} is an object of class \code{phylo} containing the
-  phylogenetic relationships among spider species.
+  \code{Spider_tree} is an object of class \code{phylo}.
+  The tip labels correspond to the species names in the
+  \code{\link{Spider}} dataset.
 }
 \keyword{datasets}

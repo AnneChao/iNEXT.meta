@@ -5,8 +5,13 @@
   Spider species abundance data
 }
 \description{
-  This dataset contains spider species abundance data collected across
-  multiple sites under two treatments (Control and Enhanced).
+  This dataset contains spider species abundance data (Stör et al. 2026)
+  collected from 11 sites in Germany under two treatment conditions
+  (Control and Enhanced). Each site consists of a pair of landscapes:
+  a control district and an ESBC (Enhancement of Structural Beta
+  Complexity) treatment district. Each district comprises either 9
+  or 15 patches.
+
   The data are organized by site, treatment, and patch for the
   meta-analysis of taxonomic, phylogenetic, and functional diversity.
 }
@@ -24,6 +29,17 @@
     abundances within each patch.
   }
 }
+
+\references{
+  Stör, J.-L., Rothacher, J., Cadotte, M., Chao, A.,
+  Huszarik, M., Junginger, M., Köstler-Albert, L.,
+  Mitesser, O., Mori, A., Wild, C., and Müller, J. (2026).
+  Temperate forest heterogeneity decreases local and landscape-scale
+  spider diversity through habitat filtering despite increasing
+  species turnover. Journal of Animal Ecology, 95, 1793-1806.
+}
+
+
 \details{
   Each row represents a sampling patch within a particular site
   and treatment combination.

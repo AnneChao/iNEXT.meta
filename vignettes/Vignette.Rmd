@@ -1,7 +1,7 @@
 ---
 title: "An Introduction to iNEXT.meta via Examples"
 author: "Anne Chao, Yu-Ti Lee, Keng-Lei Lin, and Po-Yen Chuang"
-date: "Version 1.1.0 (November 2026)"
+date: "Version 1.1.0 (December 2026)"
 output: rmarkdown::html_vignette
 vignette: >
   %\VignetteIndexEntry{An Introduction to iNEXT.meta via Examples}
@@ -10,805 +10,1076 @@ vignette: >
 ---
 
 
+```{r setup, include=FALSE, echo=FALSE, eval=TRUE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.retina = 2,
+                      fig.align = "center", fig.width = 12, fig.height = 7,
+                      out.width = "100%",
+                      message = FALSE, warning = FALSE, error = FALSE)
+options(width = 110, digits = 4)
+library(iNEXT.meta)
+# Render the complete worked examples by default.
+# Set INEXT_META_RUN_EXAMPLES=false for a code-only preview.
+run_examples <- identical(tolower(Sys.getenv("INEXT_META_RUN_EXAMPLES", "true")), "true")
+
+# Use the same estimates as the forest plot to describe the pooled result.
+interpret_forest <- function(output, type, measure, q = 0) {
+  tab <- output[[paste0("Summary_", type)]]
+  if (is.null(tab) || !nrow(tab)) return(invisible(NULL))
+  tab <- tab[tab$Order.q == q, , drop = FALSE]
+  pooled <- tab[tab$Site == "Meta-analysis", , drop = FALSE]
+  if (nrow(pooled) != 1L) return(invisible(NULL))
+  ratio <- as.character(pooled$Effect[1]) == "Ratio"
+  column <- if (ratio) "Ratio" else "Difference"
+  null <- if (ratio) 1 else 0
+  est <- pooled[[column]][1]
+  lo <- pooled$LCL[1]; hi <- pooled$UCL[1]
+  direction <- if (lo > null) {
+    "significantly higher in Enhanced than in Control"
+  } else if (hi < null) {
+    "significantly lower in Enhanced than in Control"
+  } else {
+    "not significantly different between Enhanced and Control at the 5% level"
+  }
+  cat(sprintf("**Interpretation.** At $q=%s$ and common sample coverage %.4f, the pooled %s for %s is %.3f (95%% CI: %.3f to %.3f), based on %d eligible sites. The meta-analysis indicates that %s is %s. ",
+              q, output$SC, tolower(column), measure, est, lo, hi,
+              nrow(tab) - 1L, measure, direction))
+  if (lo <= null && hi >= null)
+    cat("The pooled diamond intersects or touches the reference line; this does not establish equality. ")
+  else
+    cat("The pooled diamond lies entirely on one side of the no-effect reference line. ")
+  if (ratio) {
+    cat(sprintf("The pooled ratio corresponds to an estimated %.1f%% %s relative to Control. ",
+                abs(100 * (est - 1)), if (est >= 1) "increase" else "decrease"))
+  } else {
+    cat("The difference is expressed in the original units of the selected measure, not as a percentage. ")
+  }
+  cat("\n\n")
+  invisible(NULL)
+}
+
+# Summarize the same 12 measure/order combinations for the three diversity dimensions.
+pooled_ratio_table <- function(td, pd, fd, expected_sites) {
+  measures <- rep(c("Gamma", "Alpha", "Beta", "1-S"), each = 3L)
+  orders <- rep(0:2, 4L)
+  format_cell <- function(fit, measure, q) {
+    tab <- fit[[paste0("Summary_", measure)]]
+    if (is.null(tab) || !nrow(tab)) return("NA")
+    tab <- tab[tab$Order.q == q, , drop = FALSE]
+    p <- tab[tab$Site == "Meta-analysis", , drop = FALSE]
+    if (nrow(p) != 1L) return("NA")
+    mark <- if (p$LCL > 1 || p$UCL < 1) "*" else ""
+    k <- sum(tab$Site != "Meta-analysis")
+    suffix <- if (k < expected_sites) paste0(" [", k, " sites]") else ""
+    paste0(sprintf("%.3f", p$Ratio), mark, suffix)
+  }
+  extract <- function(fit) mapply(function(measure, q) {
+    format_cell(fit, measure, q)
+  }, measures, orders, USE.NAMES = FALSE)
+  data.frame(Measure = measures, "Order q" = orders,
+             TD = extract(td), "PD (AUC)" = extract(pd),
+             "FD (AUC)" = extract(fd), check.names = FALSE)
+}
+
+```
 
 
-```{r setup, include=FALSE}
-knitr::opts_chunk$set(collapse=TRUE, comment="#>", fig.retina=2, fig.align="center",
-                      fig.width=15, fig.height=7, out.width="100%", warning=FALSE, message=FALSE)
-options(width=110, digits=3)
+## Overview
+
+iNEXT.meta provides a meta-analysis framework for assessing treatment effects based on biodiversity data from treatment and control groups across multiple sites. The package encompasses three dimensions (3D) of biodiversity: taxonomic diversity (TD), phylogenetic diversity (PD), and functional diversity (FD). A unified framework based on Hill numbers (for TD) and their generalizations, Hill-Chao numbers (for PD and FD), is adopted in the package. TD quantifies the effective number of species, PD quantifies the effective total branch length, mean-PD (PD divided by tree depth) quantifies the effective number of lineages, and FD quantifies the effective number of virtual functional groups (or functional “species”). Thus, TD, mean-PD, and FD are all expressed in comparable units of species/lineage equivalents, allowing meaningful comparisons across the three dimensions of biodiversity. See Chao et al. (2021) for a review of this unified framework. 
+
+For each of the three dimensions, the multiplicative decomposition of diversity (beta = gamma/alpha) is adopted for any non-negative diversity order q. The resulting 3D beta diversity is expressed in units of effective number of assemblages and quantifies the extent of among-assemblage differentiation, reflecting differences in the composition and abundances of species, lineages, or functional groups across assemblages. The theoretical development of the alpha, beta, and gamma components under this framework is detailed in Chao et al. (2023b), and a concise review is provided in Chao et al. (2023a).
+
+We use spider abundance data (Stör et al. 2026) and hoverfly incidence data (Massó Estaje et al. 2026) collected from 11 sites in Germany to illustrate the method. Each site consists of a pair of landscapes: a control district and an ESBC (Enhancement of Structural Beta Complexity) treatment district. Each district comprises either 9 or 15 patches. In the treatment districts, structural heterogeneity was enhanced through different combinations of local patch-scale manipulations of light and deadwood features, leading to greater between-patch heterogeneity at the landscape scale. 
+
+
+In our illustrative data, gamma diversity quantifies diversity at the district level (control or ESBC treatment) and represents the effective number of species, lineages, or functional groups in a district. Alpha diversity quantifies mean diversity at the patch level and can be interpreted as the effective number of species, lineages, or functional groups per patch. Beta diversity quantifies compositional differentiation among patches and can be interpreted as the effective number of non-overlapping patches (patch equivalents). It ranges from 1 (all patches are compositionally identical) to the total number of patches involved in the decomposition (9 or 15). 
+
+To account for differences in the number of patches across sites, taxonomic beta diversity is transformed into four classes of dissimilarity indices: 1–S (Jaccard-type turnover), 1–C (Sørensen‐type non‐overlap), 1–U (Jaccard-type non-overlap), and 1–V (Sørensen‐type turnover); see Table 1 of Chao et al. (2019). These dissimilarity measures range from 0 (compositionally identical patches) to 1 (completely distinct patches), enabling direct comparisons across sites with different numbers of patches. Analogous transformations are applied to phylogenetic and functional beta diversity to obtain the corresponding dissimilarity indices.
+
+Just as observed species richness cannot be meaningfully compared across incompletely sampled datasets without standardization for sample completeness, neither can observed alpha, beta and gamma diversity or their associated dissimilarity measures. All these observed measures are affected by incomplete sampling, and appropriate standardization is therefore needed to ensure meaningful comparisons. In the iNEXT.meta approach, alpha, beta and gamma diversity, as well as the four classes of dissimilarities are rigorously standardized to a common level of sample coverage. The resulting standardized estimates for each site are then used in a meta-analysis to assess treatment effects.   
+
+In our illustrative data, meta-analysis is performed across the study sites (11 sites for spiders and 8 sites for hoverflies) based on coverage-standardized 3D gamma, alpha and beta diversity or any of the four classes of dissimilarity measures. The treatment effect can be quantified as either the difference or the ratio of standardized diversities or dissimilarity estimates between the treatment and control districts. When treatment effects are quantified as the ratio of standardized estimates, users can further assess the relative contributions of the alpha and beta components to the corresponding treatment effect on gamma diversity. 
+
+In summary, iNEXT.meta integrates coverage-standardized diversity estimation, meta-analysis, and visualization (e.g., forest plots) for the three diversity components (alpha, beta, and gamma) and four classes of dissimilarity indices (1–S,1–C, 1–U, 1–V), thereby enabling meaningful assessments of treatment effects across studies or sites with varying levels of sample completeness. The software provides the following features:
+
+- **Coverage-standardized 3D diversity estimation:** Estimates alpha, beta, and gamma diversity, as well as four dissimilarity indices, at a common level of sample coverage to enable meaningful comparisons.
+- **Meta-analysis:** Integrates treatment effects across multiple studies or sites to provide an overall assessment of treatment effects on biodiversity.
+- **Forest plot visualization:** Visualizes site-specific and overall treatment effects, quantified as differences or ratios of coverage-standardized diversity or dissimilarity estimates between treatment and control groups.
+
+Note that iNEXT.meta requires sufficient data to yield reliable estimates. Datasets containing very few species or insufficient abundance or incidence information may not provide enough information for meaningful analysis. 
+
+## How to cite iNEXT.meta
+
+If you publish work based on results obtained using iNEXT.meta, please cite at least one of the following methodological papers (Chao et al. 2023a, b), as well as the iNEXT.meta software (Chao et al. 2026).
+
+## Software needed to run iNEXT.meta in R
+
+- Required: R (<https://www.r-project.org/>).
+- Suggested: RStudio IDE (<https://posit.co/download/rstudio-desktop/>).
+
+## Installation
+
+The online version is available at <https://chao.shinyapps.io/iNEXT_meta>. To use the R interface, install the package from CRAN once it is available, or install the development version from GitHub.
+
+
+```{r installation, eval=FALSE, echo=TRUE}
+# CRAN release
+install.packages("iNEXT.meta")
+# Alternatively, development version
+# install.packages("remotes")
+# remotes::install_github("AnneChao/iNEXT.meta")
 library(iNEXT.meta)
 ```
 
-The `iNEXT.meta` package extends the coverage-standardization framework of `iNEXT.beta3D` (Chao et al., 2023) to meta-analysis of treatment effects across studies or sites. It compares two treatments using a **response ratio** (`effect="ratio"`) or **difference** (`effect="difference"`) in coverage-standardized taxonomic (TD), phylogenetic (PD), or functional (FD) diversity. The package summarizes treatment effects on gamma, alpha, and beta diversity and four dissimilarity measures (`1-C`, `1-U`, `1-V`, and `1-S`) through meta-analysis. The package produces forest plots of site-specific effects and the pooled treatment effect.
 
-Following the example-oriented presentation of the `iNEXT.beta3D` vignette, this document illustrates data input formats, documents every function argument, and provides a separate description for every forest-plot output and data-information table. The forest plots are generated directly from the analysis outputs during knitting. The examples use the included `Spider` (abundance) and `Hoverfly` (incidence raw) datasets.
+The package contains three main functions:
 
-## <span style="color:red;">SOFTWARE NEEDED TO RUN iNEXT.meta IN R</span>
+- `DataInfobeta3Dmeta()`: provides basic data information for the pooled assemblage (gamma reference sample) and joint assemblage (alpha reference sample) for each site and treatment. It also summarizes the TD-based alpha sample coverage attained at twice the reference sample size across all site-treatment combinations. These summaries can be inspected before selecting the common coverage level.
+- `iNEXTbeta3Dmeta()`: computes coverage-standardized estimates of gamma, alpha, and beta diversity and the four classes of dissimilarity measures for TD, PD, or FD, and combines treatment effects across sites using meta-analysis. Treatment effects may be expressed as ratios or differences.
+- `ggiNEXTmeta()`: visualizes the output from `iNEXTbeta3Dmeta()` using forest plots for a specified diversity order and diversity or dissimilarity measure. Each plot includes the site-specific estimates, confidence intervals, weights, and overall treatment effect.
 
-- Required: [R](https://cran.r-project.org/)
-- Suggested: [RStudio IDE](https://posit.co/products/open-source/rstudio/)
+A typical analysis consists of three steps: inspect reference-sample information, estimate diversity and treatment effects at a common coverage, and display selected results using forest plots.
 
-## <span style="color:red;">HOW TO RUN iNEXT.meta</span>
+## Data input format
 
-For first-time installation, install the required packages, then load `iNEXT.meta`:
+Use a single data frame containing both treatments for each site. For abundance data, the standard first three columns are `Site`, `Treatment`, and `Patch`; each subsequent column contains species counts and each row represents a patch. In R, `Patch` may be omitted. For incidence raw data, the standard first four columns are `Site`, `Treatment`, `Patch`, and `Sampling_unit`; remaining columns contain species detection (1) or non-detection (0). Each row represents a sampling unit within a patch. In R, `Sampling_unit` may be omitted but `Patch` is required. All-zero incidence patches are retained. Each site-treatment combination must contain at least two patches and at least one observation. Within each site-treatment combination, patches must have identical, unique sampling-unit IDs, or equal sampling-unit counts in corresponding row order if IDs are omitted. Globally unobserved species are removed. Species counts must be finite nonnegative integers; incidence records must be 0 or 1.
 
-```{r installation, eval=FALSE}
+### Structure of the input data
 
-## install the iNEXT.meta package from GitHub
-install.packages("remotes")
-remotes::install_github("AnneChao/iNEXT.beta3D")
-remotes::install_github("AnneChao/iNEXT.meta")
+Unlike workflows that require separate input files for different sites, iNEXT.meta accepts a single data frame containing all sites and both treatment conditions. The software organizes the records using the site, treatment, and patch identifiers. TD requires only abundance or incidence raw data; PD additionally requires a phylogenetic tree; FD additionally requires a species pairwise distance matrix.
 
-## import packages
-library(iNEXT.meta)
-```
+**Individual-based abundance data (`datatype = "abundance"`).** Each row is an empirical sample of individuals from one assemblage (patch).
 
+| Column | Contents |
+|:--|:--|
+| 1: `Site` | Study or site identifier. |
+| 2: `Treatment` | Treatment condition, such as Control or Enhanced. |
+| 3: `Patch` | Patch identifier (optional in the R interface). |
+| Remaining columns | Species names or unique species codes; entries are observed abundances, including zero for non-observation. |
 
-There are three main functions in this package:
+**Sampling-unit-based incidence data (`datatype = "incidence_raw"`).** Each row is one sampling unit within a patch, and the entries describe species detection/non-detection rather than numbers of individuals.
 
-- **iNEXTbeta3Dmeta()**: Computes treatment effects for coverage-standardized gamma, alpha, and beta diversity and four dissimilarity indices, and combines them with meta-analysis.
+| Column | Contents |
+|:--|:--|
+| 1: `Site` | Study or site identifier. |
+| 2: `Treatment` | Treatment condition. |
+| 3: `Patch` | Patch identifier (required). |
+| 4: `Sampling_unit` | Sampling-unit identifier (optional in R, subject to the alignment requirement above). |
+| Remaining columns | Species names or codes; entries are 1 (detection) or 0 (non-detection). |
 
-- **ggiNEXTmeta()**: Displays forest plots of the site-specific and pooled effects.
+Within each site-treatment combination, the pooled abundance or pooled incidence reference sample is used for gamma diversity, whereas the joint reference sample retains information on the individual patches for alpha diversity. Beta diversity is then obtained from their multiplicative decomposition. For incidence data, corresponding sampling units across patches are pooled for gamma diversity; detections in multiple patches within the same corresponding unit count as a single pooled detection. For alpha diversity the individual patch-level incidence frequencies are retained.
 
-- **DataInfobeta3Dmeta()**: Summarizes the pooled (gamma) and joint (alpha) reference-sample information and the alpha-reference coverage at twice the reference sample size.
+### Spider abundance data
 
+We use the spider species abundance data collected from 11 sites (B04, B05, B06, B07, H09, L11, P08, S10, U01, U02, and U03) under two treatment conditions (Control and Enhanced) as our illustrative data. The data are provided as a single data frame named `Spider` in the R package. As shown below, the first three columns identify each assemblage (patch) by its site (`Site`), treatment condition (`Treatment`), and patch ID (`Patch`), while the subsequent columns contain the observed abundances of individual spider species.
 
+*(Note: Each row represents a separate assemblage (patch). Within each Site × Treatment combination, the software pools species abundances across patches to estimate gamma diversity, while retaining the individual patch-level abundance data to estimate alpha diversity; beta diversity is then obtained as gamma/alpha.)*
 
-
-## <span style="color:red;">DATA INPUT FORMAT</span>
-
-To perform meta-analysis of treatment effects on taxonomic, phylogenetic, and functional diversity across multiple studies or sites, information on species identity, study/site affiliation, and treatment assignment is required.
-
-The input data should be organized as a single data frame, with the first columns specifying study/site and treatment information, followed by species abundance or incidence records. The function automatically processes these records according to the specified data type and computes coverage-standardized diversity measures for each treatment within each study/site.
-
-Two types of species abundance/incidence data are supported:
-
-1. **Individual-based abundance data (`datatype = "abundance"`):** The input data should be organized as a data frame in which the first two columns specify the study/site (`Site`) and treatment (`Treatment`). An optional `Patch` column may be included to identify individual sampling patches. The remaining columns represent species, with species names used as column names and nonnegative integer values representing the observed abundances of each species.
-
-   Each row represents a sampling patch or an assemblage belonging to a specific study/site and treatment. For each study/site, observations are grouped according to treatment, and the abundance records are internally converted into the species-by-assemblage matrices required by `iNEXT.beta3D()`. Different studies/sites may contain different numbers of sampling patches. The function then computes standardized gamma, alpha, and beta diversity, together with four classes of dissimilarity measures, for each treatment.
-
-2. **Sampling-unit-based incidence raw data (`datatype = "incidence_raw"`):** The input data should be organized as a data frame in which the first three columns specify the study/site (`Site`), treatment (`Treatment`), and sampling patch (`Patch`). An optional `Sampling_unit` column may be included to identify individual sampling units within each patch. The remaining columns represent species, with each entry being either 0 (non-detection) or 1 (detection).
-
-   Each row represents one sampling unit within a particular patch. Records belonging to the same combination of `Site`, `Treatment`, and `Patch` are grouped to form a species-by-sampling-unit incidence matrix. Each patch is treated as an assemblage, and multiple patch matrices are combined within each study/site and treatment. The number of sampling units should be consistent among assemblages within the corresponding analysis dataset, as required by the underlying `iNEXT.beta3D()` framework.
-
-   Patches containing no observed species across all sampling units are excluded before diversity estimation. If removing empty patches eliminates an entire study/site-by-treatment combination, the function stops and reports an error. The retained incidence data are then used to estimate coverage-standardized diversity and dissimilarity measures.
-
-For both data types, each study/site must contain observations from the two treatments specified in `treatment_order`. The treatment effect is defined either as a response ratio (`effect = "ratio"`) or as a difference (`effect = "difference"`). The resulting site-specific effects are subsequently combined through meta-analysis.
-
-### Species abundance data format
-
-We use the spider species abundance data included in the `iNEXT.meta` package to illustrate the required input format. The dataset, named `Spider`, contains abundance records for 199 spider species collected across 11 study sites (B04, B05, B06, B07, H09, L11, P08, S10, U01, U02, and U03). At each site, observations are classified into two treatments, `Control` and `Enhanced`.
-
-The first three columns of the dataset are `Site`, `Treatment`, and `Patch`, followed by species abundance columns. Each row corresponds to an individual sampling patch, and each species column records the number of observed individuals within that patch. The abundance records are internally converted into the data structure required for coverage-standardized diversity estimation.
-
-Run the following code to view the first six rows and seven columns of the dataset:
-
-```{r spider-data-example, eval=FALSE}
+```{r spider-data, echo=TRUE, eval=TRUE}
 data("Spider")
-head(Spider[, 1:7])
+head(Spider[, seq_len(min(17L, ncol(Spider))), drop = FALSE], 28L)
 ```
 
-```{r spider-data-output, echo=FALSE}
-data("Spider")
-head(Spider[, 1:7])
-```
 
-### Species incidence raw data format
+### Hoverfly incidence raw data
 
-We use the hoverfly species incidence data included in the `iNEXT.meta` package to illustrate the sampling-unit-based incidence raw format. The dataset, named `Hoverfly`, contains species detection and non-detection records collected across multiple study sites under two treatments, `Control` and `Enhanced`.
+We use hoverfly species incidence data collected from 8 sites (B04, B05, B06, B07, P08, U01, U02, and U03) under two treatment conditions (Control and Enhanced) as our illustrative data. Although the original experimental design included 11 paired forest districts, only these 8 sites met the sample coverage threshold (0.8) used in Massó Estaje et al. (2026) and were retained to ensure reliable and consistent diversity estimates across TD, PD, and FD. Because hoverfly detection/non-detection records are collected across multiple sampling units within each patch, the incidence raw data format is used. The data are provided as a single data frame named `Hoverfly` in the R package. As shown below, the first four columns identify each sampling unit by its site (`Site`), treatment condition (`Treatment`), patch ID (`Patch`), and sampling unit ID (`Sampling_unit`), while the subsequent columns contain the detection (1) or non-detection (0) records for each hoverfly species.
 
-The first four columns are `Site`, `Treatment`, `Patch`, and `Sampling_unit`, followed by species incidence columns. Each row represents one sampling unit within a particular patch, and each species is recorded as 1 if detected and 0 otherwise.
+*(Note: Each row represents a single sampling unit. Within each Site × Treatment combination, the software aggregates species detection/non-detection records across sampling units within each patch to obtain patch-level incidence frequencies for estimating alpha diversity, and combines detection/non-detection records across all patches to obtain pooled incidence frequencies for estimating gamma diversity; beta diversity is then obtained as gamma/alpha.)*
 
-For each combination of study/site, treatment, and patch, the function converts the corresponding observations into a species-by-sampling-unit incidence matrix. These matrices are subsequently used to compute coverage-standardized diversity and dissimilarity measures.
 
-Run the following code to view the first six rows and eight columns of the dataset:
 
-```{r hoverfly-data-example, eval=FALSE}
+```{r hoverfly-data, echo=TRUE, eval=TRUE}
 data("Hoverfly")
-head(Hoverfly[, 1:8])
-```
-
-```{r hoverfly-data-output, echo=FALSE}
-data("Hoverfly")
-head(Hoverfly[, 1:8])
+head(Hoverfly[, seq_len(min(7L, ncol(Hoverfly))), drop = FALSE], 20L)
 ```
 
 
-### Phylogenetic tree format for PD
+### Phylogenetic tree for PD
 
-To perform phylogenetic diversity (PD) analysis, a phylogenetic tree spanning all species observed across the datasets is required. The tree should contain species names as tip labels and branch lengths representing their evolutionary relationships. The phylogenetic tree can be imported from a Newick-format file and should be represented as a `phylo` object in R.
+For PD, supply an ultrametric phylogenetic tree (an R `phylo` object) spanning all observed species across the datasets. A Newick file can be imported using `ape::read.tree()`. The species names (or identification codes) in the tree must exactly match those in the corresponding species abundance or incidence data. The tree must be rooted, with unique tip labels and finite, non-negative branch lengths. The prepared tree must have positive finite depth and span at least two observed species. For meanPD, its depth is the default common reference time across sites and treatments.
 
-The `iNEXT.meta` package includes two phylogenetic trees, `Spider_tree` and `Hoverfly_tree`, corresponding to the spider and hoverfly datasets, respectively. These trees provide the phylogenetic information required to compute coverage-standardized PD for the two treatments within each study/site.
 
-For example, the phylogenetic tree spanning the spider species is stored in the R dataset `Spider_tree`. A summary of its tip labels, node labels, and branch-length information is shown below.
+The phylogenetic tree describes the evolutionary relationships among the observed species. A single tree covering the observed species across the entire input data is supplied in both the treatment and control analyses. To inspect the built-in tree, run the following code; its printed representation shows the number of tips and internal nodes, examples of tip labels, and information on branch lengths.
 
-```{r spider-tree-example, eval=FALSE}
-data("Spider_tree")
-Spider_tree
-```
-
-```{r spider-tree-output, echo=FALSE}
-data("Spider_tree")
-Spider_tree
-```
-
-Similarly, the phylogenetic tree corresponding to the hoverfly dataset is stored in `Hoverfly_tree`. Run the following code to view its structure.
-
-```{r hoverfly-tree-example, eval=FALSE}
+```{r tree-data, echo=TRUE, eval=TRUE}
 data("Hoverfly_tree")
 Hoverfly_tree
 ```
 
-```{r hoverfly-tree-output, echo=FALSE}
-data("Hoverfly_tree")
-Hoverfly_tree
-```
 
-### Species pairwise distance matrix format for FD
+The corresponding tree for abundance data is `Spider_tree`.
 
-To perform functional diversity (FD) analysis, a pairwise distance matrix among all species observed across the datasets is required. The matrix describes functional differences between species based on their biological traits. For example, functional distances can be computed from species trait data using Gower distance, which accommodates combinations of continuous and categorical traits.
+### Species pairwise distance matrix for FD
 
-The distance matrix should be square and symmetric, with species names used as both row and column names. Diagonal entries should be zero, indicating no functional distance between a species and itself. The species names in the distance matrix must correspond to those in the abundance or incidence dataset.
+Supply a symmetric species-by-species functional distance matrix, with finite distances between 0 and 1, zero diagonal and unique row and column names covering all observed species. The matrix is aligned to the observed species before analysis. The distances may be derived from traits using Gower distance.
 
-The `iNEXT.meta` package includes two species pairwise distance matrices, `Spider_distM` and `Hoverfly_distM`, corresponding to the spider and hoverfly datasets, respectively. These matrices are used to compute coverage-standardized functional diversity and dissimilarity measures.
 
-For example, the species pairwise distance matrix for the spider dataset is stored in `Spider_distM`. The first three rows and three columns are displayed below.
+Functional distances describe the degree of distinctiveness between species. The distance matrix is additional information, not a replacement for the abundance or incidence data. Its rows and columns represent the same species, and the diagonal corresponds to the distance of each species from itself. Run the following code to inspect the first three rows and columns of the built-in matrix.
 
-```{r spider-distance-example, eval=FALSE}
-data("Spider_distM")
-Spider_distM[1:3, 1:3]
-```
-
-```{r spider-distance-output, echo=FALSE}
-data("Spider_distM")
-round(Spider_distM[1:3, 1:3], 3)
-```
-Similarly, the species pairwise distance matrix for the hoverfly dataset is stored in `Hoverfly_distM`. The first three rows and three columns are displayed below.
-
-```{r hoverfly-distance-example, eval=FALSE}
+```{r distance-data, echo=TRUE, eval=TRUE}
 data("Hoverfly_distM")
 Hoverfly_distM[1:3, 1:3]
 ```
 
-```{r hoverfly-distance-output, echo=FALSE}
-data("Hoverfly_distM")
-round(Hoverfly_distM[1:3, 1:3], 3)
-```
-## <span style="color:red;">MAIN FUNCTION: <code style="color:red;">iNEXTbeta3Dmeta()</code></span>
 
-```{r function-signature, eval=FALSE}
-iNEXTbeta3Dmeta(data, diversity="TD", order.q=0, effect="ratio",
-                datatype="incidence_raw", level=NULL, nboot=10,
-                treatment_order, conf=0.95, PDtree=NULL,
-                PDreftime=NULL, PDtype="AUC", PDcut_number=30,
-                FDdistM=NULL, FDtype="AUC", FDtau=NULL,
-                FDcut_number=30)
+The corresponding matrix for abundance data is `Spider_distM`.
+
+## Reference-sample information: `DataInfobeta3Dmeta()`
+
+
+Before performing the meta-analysis, we recommend examining the reference-sample information using `DataInfobeta3Dmeta()`. This function provides estimates of sample completeness and basic information on the observed data for the selected diversity dimension. It is particularly useful for determining whether the input data are sufficient for a reliable comparison at a common coverage level. The arguments are described below.
+
+```{r info-signature, eval=FALSE, echo=TRUE}
+DataInfobeta3Dmeta(data, diversity = "TD", datatype = "abundance",
+                   PDtree = NULL, PDreftime = NULL, PDtype = "AUC",
+                   FDdistM = NULL, FDtype = "AUC", FDtau = NULL)
 ```
 
-The function has **17 arguments** (including the required `data` and `treatment_order` arguments). All are documented below with their defaults and restrictions, following the terminology in `iNEXT.beta3D` where applicable.
 
 | Argument | Description |
 |:--|:--|
-| `data` | For `datatype = "abundance"`, the input is a `data.frame` whose first two columns identify the study/site and treatment, optionally followed by a `Patch` identifier, then species abundance columns. Each row represents a patch-level assemblage. For `datatype = "incidence_raw"`, the first three columns specify study/site, treatment, and patch, optionally followed by `Sampling_unit`, then species incidence (0/1) columns; each row represents a sampling unit within a patch. For incidence data, all-zero patches are removed before estimation; the function stops if filtering removes an entire Site × Treatment group. |
-| `diversity` | Selection of the diversity type: `diversity = "TD"` for taxonomic diversity, `diversity = "PD"` for phylogenetic diversity, and `diversity = "FD"` for functional diversity. Default is `"TD"`. |
-| `order.q` | A numerical value or vector specifying the diversity orders. Default is `order.q = 0`. Examples use `c(0, 1, 2)` when estimates across several orders are desired. |
-| `effect` | Effect measure used to compare two treatments: `effect = "difference"` for first-treatment diversity minus second-treatment diversity, or `effect = "ratio"` for first-treatment diversity divided by second-treatment diversity. For ratios, the meta-analysis is performed on the log-ratio scale and pooled estimates and confidence intervals are back-transformed to the ratio scale. Default is `effect = "ratio"`. |
-| `datatype` | Type of input data: individual-based abundance data (`datatype = "abundance"`) or sampling-unit-based incidence data (`datatype = "incidence_raw"`). For incidence raw data, species incidence is recorded as 0 (non-detection) or 1 (detection). Default is `datatype = "incidence_raw"`. |
-| `level` | A **single** numeric value specifying the target sample coverage for standardized diversity and dissimilarity estimation, with values greater than 0 and at most 1. If `level = NULL`, the smallest value exceeding 0.5 among the five alpha-coverage summary statistics from `DataInfobeta3Dmeta()` is selected; if none exceeds 0.5, their maximum is used. A user-specified level at most 0.5 is replaced by this automatically selected level. Default is `NULL`. |
-| `nboot` | An integer of **at least 2** specifying the number of bootstrap replications used to estimate sampling uncertainty and site-specific variances for meta-analysis. Unlike `iNEXTbeta3D()`, which permits `nboot = 0`, this function requires at least two replications. Default is `nboot = 10`; 100 or 200 may be used for more accurate uncertainty estimates. |
-| `treatment_order` | A required character vector specifying the **two treatments in order**. For `effect = "difference"`, the first treatment is subtracted by the second (`T1 - T2`); for `effect = "ratio"`, the first is the numerator (`T1 / T2`). Both treatment names must occur in each analyzed study/site, e.g., `c("Enhanced", "Control")`. No default is provided. |
-| `conf` | A number strictly between 0 and 1 specifying the confidence level for the pooled meta-analysis and reported effect intervals. Default is `conf = 0.95`. In the current implementation, this argument controls the meta-analysis confidence level and is not separately passed to the underlying `iNEXTbeta3D()` estimator. |
-| `PDtree` | Required when `diversity = "PD"`. A phylogenetic tree (an R `phylo` object) spanning all observed species across the input data; the tree can be imported from a Newick-format file. Default is `PDtree = NULL`. |
-| `PDreftime` | Argument only for `diversity = "PD"` and `PDtype = "meanPD"`. A numeric value specifying a fixed reference time for phylogenetic diversity. When `PDreftime = NULL` (default), the root age of the phylogenetic tree spanning the pooled observed species is used. |
-| `PDtype` | Argument only for `diversity = "PD"`. `PDtype = "meanPD"` gives the effective number of equally divergent lineages at a specified reference time; `PDtype = "AUC"` integrates and averages mean phylogenetic diversity across reference times from zero to the root age of the tree. Default is `PDtype = "AUC"`; the old `"PD"` option is not accepted. |
-| `PDcut_number` | Argument only for `diversity = "PD"` and `PDtype = "AUC"`. An integer specifying the number of equally spaced numerical integration points between zero and the root age of the phylogenetic tree. Default is `PDcut_number = 30`; the **minimum is 3**. |
-| `FDdistM` | Required when `diversity = "FD"`. A species pairwise distance matrix covering all species observed across the input data; species names must match the corresponding matrix identifiers. Default is `FDdistM = NULL`. |
-| `FDtype` | Argument only for `diversity = "FD"`. `FDtype = "tau_value"` computes FD at a specified threshold of functional distinctiveness; `FDtype = "AUC"` integrates the tau-profile over thresholds ranging from 0 to 1. Default is `FDtype = "AUC"`. |
-| `FDtau` | Argument only for `diversity = "FD"` and `FDtype = "tau_value"`. A numeric threshold between 0 and 1 specifying functional distinctiveness. When `FDtau = NULL` (default), the underlying `iNEXTbeta3D()` calculates the mean pairwise functional distance (Rao’s quadratic entropy) from data pooled **within each treatment**; therefore different treatments may receive different default thresholds. Supply a common value to compare treatments at the same threshold. |
-| `FDcut_number` | Argument only for `diversity = "FD"` and `FDtype = "AUC"`. An integer specifying the number of equally spaced numerical integration points over the interval from 0 to 1. Default is `FDcut_number = 30`; the **minimum is 3**. |
+| `data` | A data frame containing species abundance or incidence data from multiple studies/sites under two treatment conditions. The software automatically organizes the data into the corresponding groups and performs analyses based on the site, treatment, and patch identifiers. For `datatype = "abundance"`, each row represents an assemblage (patch). The standard input format has the first three columns identifying the study/site (`Site`), treatment condition (`Treatment`), and patch ID (`Patch`). The remaining columns contain observed species abundances, with each column header representing a species name or unique species identification code and 0 indicating that the species was not observed in a given patch. In the R interface, the `Patch` column may be omitted for abundance data because each row already represents a separate patch. For `datatype = "incidence_raw"`, each row represents a sampling unit within a patch. The standard input format has the first four columns identifying the study/site (`Site`), treatment condition (`Treatment`), patch ID (`Patch`), and sampling unit ID (`Sampling_unit`). The remaining columns contain species detection/non-detection records (1 = detection; 0 = non-detection). In the R interface, the `Sampling_unit` column may be omitted because each row already represents a separate sampling unit; the `Patch` column is required for incidence raw data. For incidence raw data, all-zero patches are retained. Within each site-treatment combination, all patches must have the same sampling-unit IDs (or the same number of sampling units in corresponding row order if IDs are omitted). Every site-treatment combination (for both data types) must contain at least two patches and at least one observation. Globally unobserved species are removed. |
+| `diversity` | Selection of the diversity type: `diversity = "TD"` for taxonomic diversity, `diversity = "PD"` for phylogenetic diversity, and `diversity = "FD"` for functional diversity. |
+| `datatype` | Type of input data: individual-based abundance data (`datatype = "abundance"`) or sampling-unit-based incidence data (`datatype = "incidence_raw"`). For each assemblage, abundance data consist of observed species abundances in an empirical sample of individuals (the reference sample). For incidence raw data, the reference sample consists of species detection/non-detection records across multiple sampling units within each patch. Default is `datatype = "abundance"`. |
+| `PDtree` | Required when `diversity = "PD"`. An ultrametric phylogenetic tree (an R `phylo` object) spanning all observed species across the datasets is required in addition to species abundance or incidence data. The tree can be imported from a file in Newick format. Species names in the phylogenetic tree must exactly match those in the corresponding species abundance or incidence data. |
+| `PDreftime` | Argument only for `diversity = "PD"` and `PDtype = "meanPD"`. A positive numerical value specifying the reference time for phylogenetic diversity. By default (`PDreftime = NULL`), the reference time is set to the depth of the phylogenetic tree (i.e., the age of the root). |
+| `PDtype` | Argument only for `diversity = "PD"`. Specifies the phylogenetic diversity measure: `PDtype = "meanPD"` for the effective number of lineages with a lineage length equal to the specified reference time, or `PDtype = "AUC"` for an overall measure obtained by integrating and averaging mean phylogenetic diversity over all plausible reference times, ranging from zero to the root age of the phylogenetic tree. Default is `PDtype = "AUC"`. |
+| `FDdistM` | Required when `diversity = "FD"`. A species pairwise distance matrix computed from species traits or other characteristics is required in addition to species abundance or incidence data. The matrix must cover all observed species, and its row and column names must match the observed species column names in the data. Distances must be symmetric, finite, between 0 and 1, with a zero diagonal. |
+| `FDtype` | Argument only for `diversity = "FD"`. Specifies the functional diversity measure: `FDtype = "tau_value"` for FD at a specified threshold of functional distinctiveness (distances exceeding the threshold are truncated to that threshold), or `FDtype = "AUC"` for an overall FD measure obtained by integrating the FD curve over all plausible values of tau, ranging from 0 to 1. Default is `FDtype = "AUC"`. |
+| `FDtau` | Argument only for `diversity = "FD"` and `FDtype = "tau_value"`. A numerical value between 0 and 1 specifying the threshold of functional distinctiveness. Any functional distance between a pair of species that exceeds Tau is truncated to Tau. By default (`FDtau = NULL`), Tau is set to dmean, which represents the mean distance between any two individuals randomly selected from the pooled data across all sites and treatments. |
 
-The `level` used here is a **single common coverage** for the meta-analysis, rather than the multiple coverage knots supported by the underlying `iNEXTbeta3D()` function. For incidence-based FD, the current implementation uses an abundance fallback when any retained Site × Treatment has fewer than eight distinct patches; this counts patches, not individual `Sampling_unit` rows.
 
-### Output of `iNEXTbeta3Dmeta()`
+The function returns two components:
 
-The function returns eight list elements: seven summary data frames (`Summary_Gamma`, `Summary_Alpha`, `Summary_Beta`, `Summary_1-C`, `Summary_1-U`, `Summary_1-V`, `Summary_1-S`) and numeric `SC`, the common coverage used in standardization. Each nonempty summary contains rows for sites plus a final `Meta-analysis` row containing the pooled estimate.
+- `DataInfo`: pooled (gamma reference sample) and joint (alpha reference sample) information for each site and treatment.
+- `Summary_Coverage`: minimum, 25th percentile, median, 75th percentile and maximum of TD-based joint-assemblage coverage at twice the reference sample size (`SC(2n)` or `SC(2T)`), regardless of the selected diversity dimension. Coverage columns in `DataInfo` describe the selected diversity dimension as returned by the underlying estimator.
+
+For abundance data, `n` is sample size, `S.obs` is observed richness, `SC(n)` and `SC(2n)` are coverage estimates, and TD reports `f1`–`f5`. For incidence data, `T` is the number of sampling units, `U` is total incidences, and the corresponding coverage columns are `SC(T)` and `SC(2T)`; TD reports `Q1`–`Q5`. For meanPD, `Reftime` reports the common reference time; for FD at a fixed threshold, `Tau` reports the common threshold. PD AUC uses a lower integration limit of zero and reports `Tmax`, the upper integration limit; FD AUC reports `dmin`, `dmean` and `dmax`. The full measure-specific column descriptions are available in `?DataInfobeta3Dmeta`.
+
+### Description of the reference-sample output
+
+The `DataInfo` component includes the following basic columns. The pooled and joint rows refer to the gamma and alpha reference samples, respectively.
+
+| Column | Description |
+|:--|:--|
+| `Site` | Individual study site, such as B04 or B05. |
+| `Treatment` | Treatment condition, such as Enhanced or Control. |
+| `Assemblage` | Pooled assemblage (gamma reference sample) or joint assemblage (alpha reference sample). |
+| `n` | Number of observed individuals in the abundance reference sample. |
+| `T` | Number of sampling units in the incidence reference sample. |
+| `U` | Total number of incidences in the incidence reference sample. |
+| `S.obs` | Observed species richness in the reference sample. |
+| `SC(n)`, `SC(T)` | Estimated sample coverage at the reference sample size. |
+| `SC(2n)`, `SC(2T)` | Estimated coverage when extrapolating to twice the reference sample size. |
+| `f1`–`f5` | Species abundance frequency counts for TD; `f1` counts singletons and `f2` counts doubletons. |
+| `Q1`–`Q5` | Species incidence frequency counts for TD; `Q1` counts species detected in exactly one sampling unit and `Q2` counts those detected in exactly two. |
+
+For PD at a fixed reference time, additional information includes observed branch length, observed meanPD, branch frequency information, and the reference time. For PD AUC, the lower integration limit is fixed at zero and the upper integration limit (`Tmax`) corresponds to the root age of the phylogenetic tree spanning the pooled observed species. For FD at a fixed threshold, the output includes the threshold `Tau` and functional abundance or incidence information. For FD AUC, the output includes the minimum distance (`dmin`) among all non-diagonal elements in the species pairwise distance matrix; the mean distance (`dmean`) between any two individuals randomly selected from the pooled data for the corresponding reference sample; and the maximum pairwise distance (`dmax`) among species in the distance matrix.
+
+The five columns of `Summary_Coverage` are `C_Min`, `C_25quantile`, `C_50quantile`, `C_75quantile`, and `C_Max`. They summarize the TD-based coverage of the joint assemblages at twice their reference sample sizes across all sites and treatments. The minimum and the 25th percentile are used in selecting the default coverage level for the main analysis.
+
+## Main function: `iNEXTbeta3Dmeta()`
+
+
+The main function `iNEXTbeta3Dmeta()` combines coverage-based diversity estimation with meta-analysis of treatment effects. For each site, the function obtains standardized diversity and dissimilarity estimates for the two treatment conditions at a specified common sample coverage. It then computes the treatment effect and combines the eligible site-specific effects across sites. Unlike iNEXT.beta3D, this interface focuses on treatment effects at a common coverage rather than on displaying rarefaction and extrapolation curves over a range of sample sizes or coverages.
+
+We first describe the main function with its default arguments. The arguments are explained in the following table and illustrated in the worked examples.
+
+```{r main-signature, eval=FALSE, echo=TRUE}
+iNEXTbeta3Dmeta(data, treatment_order, diversity = "TD", order.q = c(0, 1, 2),
+                effect = "ratio", datatype = "abundance", level = NULL,
+                nboot = 10, conf = 0.95, PDtree = NULL,
+                PDreftime = NULL, PDtype = "AUC", PDcut_number = 30,
+                FDdistM = NULL, FDtype = "AUC", FDtau = NULL,
+                FDcut_number = 30)
+```
+
+
+| Argument | Description |
+|:--|:--|
+| `data` | A data frame containing species abundance or incidence data from multiple studies/sites under two treatment conditions. The software automatically organizes the data into the corresponding groups and performs analyses based on the site, treatment, and patch identifiers. For `datatype = "abundance"`, each row represents an assemblage (patch). The standard input format has the first three columns identifying the study/site (`Site`), treatment condition (`Treatment`), and patch ID (`Patch`). The remaining columns contain observed species abundances, with each column header representing a species name or unique species identification code and 0 indicating that the species was not observed in a given patch. In the R interface, the `Patch` column may be omitted for abundance data because each row already represents a separate patch. For `datatype = "incidence_raw"`, each row represents a sampling unit within a patch. The standard input format has the first four columns identifying the study/site (`Site`), treatment condition (`Treatment`), patch ID (`Patch`), and sampling unit ID (`Sampling_unit`). The remaining columns contain species detection/non-detection records (1 = detection; 0 = non-detection). In the R interface, the `Sampling_unit` column may be omitted because each row already represents a separate sampling unit; the `Patch` column is required for incidence raw data. For incidence raw data, all-zero patches are retained. Within each site-treatment combination, all patches must have the same sampling-unit IDs (or the same number of sampling units in corresponding row order if IDs are omitted). Every site-treatment combination (for both data types) must contain at least two patches and at least one observation. Globally unobserved species are removed. |
+| `treatment_order` | A character vector of length two specifying the order of the treatment labels (e.g., `c("Enhanced", "Control")`). The treatment effect is quantified as the ratio (first treatment divided by the second) or the difference (first treatment minus the second) between the corresponding standardized diversity or dissimilarity estimates. |
+| `diversity` | Selection of the diversity type: `diversity = "TD"` for taxonomic diversity, `diversity = "PD"` for phylogenetic diversity, and `diversity = "FD"` for functional diversity. |
+| `order.q` | A numerical value or vector specifying non-negative diversity orders. Default is `order.q = c(0, 1, 2)`. |
+| `effect` | Effect size criterion: `effect = "ratio"` (the log response ratio is used in the meta-analysis) or `effect = "difference"` (the raw difference between treatments is used in the meta-analysis). The treatment effect is quantified as the ratio (first treatment divided by the second) or the difference (first treatment minus the second) between the corresponding standardized diversity or dissimilarity estimates. For ratios, site-specific and pooled estimates and confidence limits are back-transformed to the original ratio scale by exponentiation. Default is `effect = "ratio"`. |
+| `datatype` | Type of input data: individual-based abundance data (`datatype = "abundance"`) or sampling-unit-based incidence data (`datatype = "incidence_raw"`). For each assemblage, abundance data consist of observed species abundances in an empirical sample of individuals (the reference sample). For incidence raw data, the reference sample consists of species detection/non-detection records across multiple sampling units within each patch. Default is `datatype = "abundance"`. |
+| `level` | A numerical value strictly between 0 and 1 specifying the common sample coverage level at which diversity and dissimilarity measures are standardized. By default (`level = NULL`), the software automatically determines the minimum sample coverage attained by extrapolating each reference sample to twice its original sample size (denoted by Cmin). However, if Cmin is below 0.50, the default coverage level is automatically set to the 25th percentile of these coverage values. If the 25th percentile is still below 0.50, the dataset is not recommended for analysis using iNEXT.meta. Sufficient data are required to obtain reliable estimates and meaningful comparisons. |
+| `nboot` | An integer of at least 3 specifying the number of bootstrap replications used to estimate treatment-specific standard errors and construct confidence intervals for the meta-analysis. Default is `nboot = 10`. We recommend starting with the default setting (10 replications) to verify that the data are correctly formatted and to examine preliminary results before increasing the number of bootstrap replications (e.g., to 50 or 100) for final analyses intended for publication. AUC computations can be particularly time-consuming. Because bootstrap resampling involves random sampling, repeated runs using the same dataset and settings may yield slightly different standard error estimates and confidence intervals. |
+| `conf` | A positive number smaller than 1 specifying the confidence level. Default is 0.95. |
+| `PDtree` | Required when `diversity = "PD"`. An ultrametric phylogenetic tree (an R `phylo` object) spanning all observed species across the datasets is required in addition to species abundance or incidence data. The tree can be imported from a file in Newick format. Species names in the phylogenetic tree must exactly match those in the corresponding species abundance or incidence data. |
+| `PDreftime` | Argument only for `diversity = "PD"` and `PDtype = "meanPD"`. A positive numerical value specifying the reference time for phylogenetic diversity. By default (`PDreftime = NULL`), the reference time is set to the depth of the phylogenetic tree (i.e., the age of the root). |
+| `PDtype` | Argument only for `diversity = "PD"`. Specifies the phylogenetic diversity measure: `PDtype = "meanPD"` for the effective number of lineages with a lineage length equal to the specified reference time, or `PDtype = "AUC"` for an overall measure obtained by integrating and averaging mean phylogenetic diversity over all plausible reference times, ranging from zero to the root age of the phylogenetic tree. Default is `PDtype = "AUC"`. |
+| `PDcut_number` | Argument only for `diversity = "PD"` and `PDtype = "AUC"`. An integer specifying the number of equally spaced integration points used to compute the AUC over the interval from zero to the root age of the phylogenetic tree. Default is `PDcut_number = 30`, and the minimum is 10. |
+| `FDdistM` | Required when `diversity = "FD"`. A species pairwise distance matrix computed from species traits or other characteristics is required in addition to species abundance or incidence data. The matrix must cover all observed species, and its row and column names must match the observed species column names in the data. Distances must be symmetric, finite, between 0 and 1, with a zero diagonal. |
+| `FDtype` | Argument only for `diversity = "FD"`. Specifies the functional diversity measure: `FDtype = "tau_value"` for FD at a specified threshold of functional distinctiveness (distances exceeding the threshold are truncated to that threshold), or `FDtype = "AUC"` for an overall FD measure obtained by integrating the FD curve over all plausible values of tau, ranging from 0 to 1. Default is `FDtype = "AUC"`. |
+| `FDtau` | Argument only for `diversity = "FD"` and `FDtype = "tau_value"`. A numerical value between 0 and 1 specifying the threshold of functional distinctiveness. Any functional distance between a pair of species that exceeds Tau is truncated to Tau. By default (`FDtau = NULL`), Tau is set to dmean, which represents the mean distance between any two individuals randomly selected from the pooled data across all sites and treatments. |
+| `FDcut_number` | Argument only for `diversity = "FD"` and `FDtype = "AUC"`. An integer specifying the number of equally spaced integration points used to compute the AUC over the interval from 0 to 1. Default is `FDcut_number = 30`, and the minimum is 10. |
+
+
+Incidence-based FD retains the incidence sampling model, including when a site-treatment combination has fewer than eight patches. Sparse data may nevertheless lead to unreliable estimates or warnings.
+
+The automatic coverage selection uses the minimum TD-based alpha coverage at twice the reference sample size, or its 25th percentile when the minimum is below 0.5. A user-specified coverage strictly between 0 and 1 is retained, including values at or below 0.5. If the 25th percentile is below 0.5, a warning is issued.
+
+### Selection of a common sample coverage
+
+Sample coverage measures the completeness of sampling rather than the number of individuals or sampling units collected. Comparing observed diversity directly may confound differences in biodiversity with differences in completeness. The common coverage target makes the estimates for the two treatments and all sites comparable on a common sampling-completeness basis.
+
+Let $C_{\min}$ and $C_{25}$ denote the minimum and 25th percentile of TD-based alpha reference-sample coverage at twice the reference sample size. With `level = NULL`, the default target is
+
+$$
+C^* = \begin{cases}
+C_{\min}, & C_{\min} \geq 0.5,\\
+C_{25}, & C_{\min} < 0.5.
+\end{cases}
+$$
+
+If the 25th percentile is also below 0.5, the data are not recommended for analysis and a warning is issued. A specified coverage level is retained provided it is strictly between zero and one. Inspect `Summary_Coverage` before choosing a target, especially when extrapolation is required.
+
+### Effect size and bootstrap settings
+
+For a site, let $D_E$ and $D_C$ denote the coverage-standardized estimates for Enhanced and Control. With the treatment order `c("Enhanced", "Control")`, the ratio criterion reports $D_E/D_C$ and the difference criterion reports $D_E-D_C$. For the ratio criterion, meta-analysis is performed on the log-ratio scale, and the resulting estimates and confidence intervals are back-transformed to the original ratio scale by exponentiation. For the difference criterion, meta-analysis is performed directly on the original difference scale. Reversing `treatment_order` reverses the comparison. The no-effect values are one and zero, respectively.
+
+Meta-analysis integrates treatment effects across multiple studies or sites to provide an overall assessment of treatment effects on biodiversity. Bootstrap replications are used to estimate treatment-specific standard errors and construct confidence intervals. We recommend starting with the default setting of 10 bootstrap replications to examine preliminary results before increasing the number of replications (e.g., to 50 or 100) for final analyses intended for publication. AUC computations can be particularly time-consuming. Because bootstrap resampling involves random sampling, repeated runs using the same dataset and settings may yield slightly different standard errors and confidence intervals.
+
+### Output
+
+
+The function returns eight list elements: seven summary data frames (`Summary_Gamma`, `Summary_Alpha`, `Summary_Beta`, `Summary_1-C`, `Summary_1-U`, `Summary_1-V`, `Summary_1-S`) and numeric `SC`, the common coverage used in standardization. For each measure and diversity order with at least two valid sites, the summary contains site rows and a final `Meta-analysis` row containing the pooled estimate. Combinations with fewer than two valid sites are omitted.
 
 | Output column | Description |
 |:--|:--|
-| `Site` | Study/site identifier; `Meta-analysis` indicates the pooled estimate. |
+| `Site` | The individual study sites (e.g., B04, B05). The final row, labeled `Meta-analysis`, displays the overall (pooled) meta-analysis result. |
 | `Ratio` / `Difference` | Treatment effect, according to `effect` and `treatment_order`. |
-| `SE` | Standard error on the analysis scale: log-ratio for ratios, original scale for differences. |
-| `LCL`, `UCL` | Confidence limits; log-ratio limits are back-transformed to ratio scale. |
+| `SE` | The standard error of the estimated difference when Difference is selected, or the standard error of the estimated ratio on the logarithmic scale when Ratio is selected. |
+| `LCL`, `UCL` | The lower and upper confidence limits, calculated using a normal approximation based on bootstrap estimates of treatment-specific standard errors. For Difference, confidence intervals are constructed on the difference scale. For Ratio, confidence intervals are constructed on the log-ratio scale and then back-transformed to the original ratio scale by exponentiation. The default confidence level is 0.95. |
 | `Order.q` | Diversity order. |
-| `Diversity` | Diversity measure, e.g., `TD`, `meanPD`, `PD_AUC`, `FD_tau`, `FD_AUC`. |
+| `Diversity` | The dimension of biodiversity analyzed (TD, PD, or FD), indicated by `TD`, `meanPD`, `PD_AUC`, `FD_tau`, or `FD_AUC`, as applicable. |
 | Treatment-named columns | Coverage-standardized estimates for the two treatments. |
-| `Weight` | Percentage inverse-variance weight of each site. |
+| `Weight` | The statistical weight (expressed as a percentage) assigned to each site in the meta-analysis. The overall meta-analysis row has a weight of 100%. |
+| `Effect` | `"Ratio"` or `"Difference"`. |
+
+The seven summary tables correspond to the three diversity components (gamma, alpha, beta) and the four dissimilarity classes: `1-S` (Jaccard-type turnover), `1-C` (Sørensen-type non-overlap), `1-U` (Jaccard-type non-overlap), and `1-V` (Sørensen-type turnover). Use `output[["Summary_1-S"]]` for a name containing a hyphen. Each table can be filtered by `Order.q` to display a particular diversity order. Treatment-named columns contain the standardized estimates rather than the treatment effect itself. The overall row contains the pooled effect and its uncertainty, not a pooled estimate for either treatment separately.
 
 The returned summaries report site-specific and pooled treatment effects; separate heterogeneity-statistics tables are not provided.
 
-#### Interpretation of the seven summary outputs
 
-`Summary_Gamma` and `Summary_Alpha` report pooled and within-assemblage diversity treatment effects; `Summary_Beta` reports the effect on multiplicative beta diversity. The four remaining outputs, `Summary_1-C`, `Summary_1-U`, `Summary_1-V`, and `Summary_1-S`, report effects on four distinct normalized dissimilarity indices derived from beta diversity. In all seven summaries, the site rows show the site-specific effects and uncertainties; the final `Meta-analysis` row is a pooled estimate. The reported `Weight` column gives each site's inverse-variance contribution (in percent). `SC` is a single coverage target common to the treatment comparisons, **not** another diversity summary.
-
-A confidence interval for a **ratio** is on the original ratio scale, even though its `SE` is on the log-ratio scale; a confidence interval for a **difference** remains on the difference scale. The plot's horizontal axis must therefore use a null of 1 for ratios and 0 for differences. The standardized diversity values in `Enhanced` and `Control` describe each treatment; `Ratio` and `Difference` describe the comparison.
+## Graphic displays: `ggiNEXTmeta()`
 
 
-## <span style="color:red;">GRAPHIC DISPLAYS: FUNCTION <code style="color:red;">ggiNEXTmeta()</code></span>
+The function `ggiNEXTmeta()` uses the results already returned by `iNEXTbeta3Dmeta()`; no additional bootstrap resampling is needed to switch between plots. With seven measures and the three default diversity orders, up to 21 forest plots can be generated when all combinations have valid results. The argument `type` selects the measure and `order.q` selects the order.
 
-This function produces **forest plots**, not rarefaction/extrapolation curves. It automatically extracts the standardized sample coverage from `output$SC`. For a response ratio, the no-effect reference is 1 on a logarithmic scale; for a difference, it is 0 on a linear scale.
-
-```{r plot-signature, eval=FALSE}
-ggiNEXTmeta(output, order.q, num_round=3, range=NULL, type=NULL)
+```{r plot-signature, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(output, order.q, num_round = 3, range = NULL, type = NULL)
 ```
+
 
 | Argument | Description |
 |:--|:--|
-| `output` | Result of `iNEXTbeta3Dmeta()`. |
-| `order.q` | A diversity order present in the chosen summary. |
-| `num_round` | Number of decimal places, default 3. |
-| `range` | Optional pair of clipping bounds (both positive for ratios). |
-| `type` | `"Gamma"`, `"Alpha"`, `"Beta"`, `"1-C"`, `"1-U"`, `"1-V"`, or `"1-S"`. |
+| `output` | The output of the `iNEXTbeta3Dmeta()` function. The sample coverage used for standardization is automatically extracted from the output and displayed as a percentage in the forest plot title. |
+| `order.q` | A numerical value specifying the diversity order to be displayed in the forest plot. The specified value must be available in the output of `iNEXTbeta3Dmeta()`. |
+| `num_round` | The number of decimal places used to display numerical values in the forest plot. Default is 3. |
+| `range` | An optional numeric vector of length two specifying the lower and upper limits for clipping confidence intervals. For response-ratio plots, both values must be positive. Default is `NULL`. If a confidence limit extends beyond the displayed axis range, an arrow indicates that the confidence interval extends beyond the plotting range. |
+| `type` | A character string specifying the diversity or dissimilarity measure to be displayed: `"Gamma"`, `"Alpha"`, `"Beta"`, `"1-C"`, `"1-U"`, `"1-V"`, or `"1-S"`. A measure must be explicitly specified. |
 
-## <span style="color:blue;">TAXONOMIC DIVERSITY (TD): META-ANALYSIS VIA EXAMPLES</span>
 
-Taxonomic diversity is demonstrated for **both datasets**, using **both** response-ratio (`effect="ratio"`) and difference (`effect="difference"`) treatment effects. For each combination, this vignette illustrates Gamma, Alpha, Beta, and 1-S forest plots. The other dissimilarity types (1-C, 1-U, and 1-V) can be requested using the same plotting interface. Example plotting commands are shown without execution; separate output chunks generate the forest plots during knitting. For shorter build times, `order.q=0` and `nboot=10` are used; for analyses across orders, replace `order.q=0` with `c(0,1,2)` and choose an available order in the plotting function.
+For each site, the forest plot displays the estimated treatment effect size (represented by a solid square) and its confidence interval (represented by a horizontal line extending from the square). The corresponding numerical values are displayed on the right-hand side of the plot, along with the weight assigned to each site in the meta-analysis. The diamond at the bottom of the plot represents the overall (pooled) effect size estimated from the meta-analysis, with its center indicating the pooled estimate and its width representing the corresponding confidence interval. The numerical values of the pooled estimate and its confidence limits are also displayed on the right-hand side of the plot.
 
-A ratio of 1 or a difference of 0 indicates no treatment effect. The first treatment in `treatment_order` is the numerator of the ratio or the minuend of the difference. A forest plot can only be drawn when its summary table contains valid effect estimates and positive estimated variances.
+The vertical reference line indicates no treatment effect and is located at 0 for Difference (linear scale) and 1 for Ratio (logarithmic scale). An overall treatment effect is statistically significant at the specified confidence level when the confidence interval [LCL, UCL] does not contain the reference value (i.e., the diamond lies entirely to the right or left of the reference line). A confidence interval lying entirely to the right of the reference value indicates that the selected diversity or dissimilarity measure is significantly higher in the first treatment than in the second treatment, whereas an interval lying entirely to the left of the reference value indicates the reverse. When a confidence interval contains the reference value, this does not necessarily imply the absence of a treatment effect. If either confidence limit extends beyond the displayed axis range, an arrow is displayed to indicate that the confidence interval extends beyond the plotting range.
 
-### EXAMPLE 1: Spider abundance data — treatment response ratios
+The treatment-named columns give the two coverage-standardized diversity or dissimilarity estimates, while the Ratio or Difference column gives the estimated contrast. LCL and UCL are the lower and upper confidence limits; Weight gives the contribution of the site to the meta-analysis. Sites with smaller estimated variances receive greater weight. The plot title identifies the diversity dimension, selected component, effect criterion, and common sample coverage. The pooled diamond summarizes the eligible sites and must not be interpreted as a simple unweighted average. The confidence limits and the reference line, rather than the position of the point estimate alone, determine the inference at the stated confidence level.
 
-This example compares Enhanced and Control treatments using spider abundance records across study sites. The response ratio quantifies proportional treatment effects on coverage-standardized taxonomic diversity and dissimilarity. We first estimate the site-specific effects and their pooled meta-analysis, then illustrate the available outputs with forest plots.
+## Worked examples
 
-```{r spider-td-ratio-fit-example, eval=FALSE}
-spider_td_ratio_fit <- iNEXTbeta3Dmeta(data=Spider, diversity="TD", order.q=0, effect="ratio", datatype="abundance", level=NULL, nboot=10, treatment_order=c("Enhanced","Control"), conf=0.95)
-```
+The following six examples illustrate the analysis of treatment effects on taxonomic, phylogenetic, and functional diversity. All analyses use diversity orders $q = 0, 1,$ and $2$ with 10 bootstrap replications and a random seed of 2026. For illustration, the forest plots are displayed for $q = 0$. Users can specify other diversity orders and diversity or dissimilarity measures to explore the corresponding results. For final analyses, a larger number of bootstrap replications (e.g., 50 or 100) is recommended. AUC and bootstrap calculations may be computationally intensive.
 
-```{r spider-td-ratio-fit-output, echo=FALSE, cache=TRUE}
-set.seed(123)
-spider_td_ratio_fit <- iNEXTbeta3Dmeta(data=Spider, diversity="TD", order.q=0, effect="ratio", datatype="abundance", level=NULL, nboot=10, treatment_order=c("Enhanced","Control"), conf=0.95)
-spider_td_ratio_fit$SC
-spider_td_ratio_fit$Summary_Gamma
-```
 
-#### Gamma forest plot
+### Example 1: Analyze the demo abundance data (Spider) for taxonomic diversity using the "Ratio" criterion
 
-Gamma diversity represents the effective diversity of the pooled assemblage within a site and treatment. Here, the effect is the **Enhanced/Control response ratio**; the null reference is **1**. A value above 1 means a larger measure in Enhanced, whereas a value below 1 means a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
+With the demo data and default coverage rule, the common sample coverage is automatically determined by `level = NULL`, and the actual value is reported in the output. We use `set.seed(2026)` for reproducibility.
 
-```{r spider-td-ratio-gamma-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_td_ratio_fit, order.q=0, type="Gamma")
-```
+First, we use the `Spider` abundance data to compute coverage-standardized taxonomic gamma, alpha, and beta diversity, as well as the four classes of taxonomic dissimilarity measures. The analysis combines the treatment effects across 11 sites using the ratio criterion. Gamma describes diversity at the district level, alpha describes mean patch-level diversity, and beta describes compositional differentiation among patches.
 
-```{r spider-td-ratio-gamma-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_td_ratio_fit, order.q=0, num_round=3, range=NULL, type="Gamma"),
-         error=function(e) cat("**Gamma forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
-```
+We set `diversity = "TD"`, `datatype = "abundance"`, and `effect = "ratio"`. The treatment order is specified as `c("Enhanced", "Control")`, so the treatment effect is quantified as the ratio of the coverage-standardized diversity or dissimilarity estimates for Enhanced to those for Control. By setting `level = NULL`, the common sample coverage is automatically determined from the alpha reference samples across all sites and treatments. The selected coverage level is reported in the `SC` component of the output.
 
-#### Alpha forest plot
+**Reference-sample information.** Run the following code to inspect the pooled and joint assemblages, their observed richness and abundance frequency counts, and the distribution of doubled-sample alpha coverage.
 
-Alpha diversity represents the average within-assemblage effective diversity standardized at the target coverage. Here, the effect is the **Enhanced/Control response ratio**; the null reference is **1**. A value above 1 means a larger measure in Enhanced, whereas a value below 1 means a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
 
-```{r spider-td-ratio-alpha-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_td_ratio_fit, order.q=0, type="Alpha")
+```{r example-1-info, echo=TRUE, eval=TRUE}
+info_1 <- DataInfobeta3Dmeta(
+  data = Spider, diversity = "TD", datatype = "abundance")
+head(info_1$DataInfo)
+info_1$Summary_Coverage
 ```
 
-```{r spider-td-ratio-alpha-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_td_ratio_fit, order.q=0, num_round=3, range=NULL, type="Alpha"),
-         error=function(e) cat("**Alpha forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
-```
 
-#### Beta forest plot
+**Meta-analysis of standardized estimates.** Run the following code to estimate the treatment effects for all seven measures and diversity orders 0, 1, and 2. The returned object contains the common coverage (`SC`) and seven summary data frames. For illustration, the code displays the gamma diversity table at $q=0$, including the site-specific treatment estimates, ratios, standard errors, confidence limits, weights, and the pooled meta-analysis result.
 
-Beta diversity is the multiplicative diversity component (gamma divided by alpha), expressed as the effective number of distinct assemblages. Here, the effect is the **Enhanced/Control response ratio**; the null reference is **1**. A value above 1 means a larger measure in Enhanced, whereas a value below 1 means a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
+```{r example-1-fit-code, eval=FALSE, echo=TRUE}
+TD_abu_ratio <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
+```
 
-```{r spider-td-ratio-beta-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_td_ratio_fit, order.q=0, type="Beta")
+```{r example-1-fit, eval=run_examples, include=FALSE, echo=FALSE}
+set.seed(2026)
+TD_abu_ratio <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
 ```
 
-```{r spider-td-ratio-beta-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_td_ratio_fit, order.q=0, num_round=3, range=NULL, type="Beta"),
-         error=function(e) cat("**Beta forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+The common coverage and the selected summary table are displayed below.
+
+```{r example-1-fit-table, eval=run_examples, echo=TRUE}
+TD_abu_ratio$SC
+subset(TD_abu_ratio$Summary_Gamma, Order.q == 0)
 ```
 
-#### 1-S forest plot
 
-The 1-S index is a normalized dissimilarity derived from beta diversity and scaled to represent among-assemblage differentiation. Here, the effect is the **Enhanced/Control response ratio**; the null reference is **1**. A value above 1 means a larger measure in Enhanced, whereas a value below 1 means a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
+To visualize the treatment ratios for district-level diversity at $q=0$, run:
+
+```{r example-1-plot-gamma-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(TD_abu_ratio, order.q = 0, type = "Gamma")
+```
 
-```{r spider-td-ratio-1s-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_td_ratio_fit, order.q=0, type="1-S")
+```{r example-1-plot-gamma, eval=run_examples, echo=FALSE, fig.width=12, fig.height=7.5, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in taxonomic district-level diversity at q = 0 for spider abundance data. The title gives the common sample coverage."}
+ggiNEXTmeta(TD_abu_ratio, order.q = 0, type = "Gamma")
 ```
 
-```{r spider-td-ratio-1s-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_td_ratio_fit, order.q=0, num_round=3, range=NULL, type="1-S"),
-         error=function(e) cat("**1-S forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-1-plot-gamma-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(TD_abu_ratio, "Gamma", "taxonomic district-level diversity")
 ```
 
-### EXAMPLE 2: Spider abundance data — treatment differences
+This plot assesses whether the treatment changes the diversity of the district as a whole.
 
-Using the same spider abundance dataset, this example switches to `effect="difference"`. The estimated effect is Enhanced minus Control; hence zero, rather than one, is the reference value for no treatment effect.
 
-```{r spider-td-difference-fit-example, eval=FALSE}
-spider_td_difference_fit <- iNEXTbeta3Dmeta(data=Spider, diversity="TD", order.q=0, effect="difference", datatype="abundance", level=NULL, nboot=10, treatment_order=c("Enhanced","Control"), conf=0.95)
+To visualize the treatment ratios for mean patch-level diversity at $q=0$, run:
+
+```{r example-1-plot-alpha-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(TD_abu_ratio, order.q = 0, type = "Alpha")
+```
+
+```{r example-1-plot-alpha, eval=run_examples, echo=FALSE, fig.width=12, fig.height=7.5, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in taxonomic mean patch-level diversity at q = 0 for spider abundance data. The title gives the common sample coverage."}
+ggiNEXTmeta(TD_abu_ratio, order.q = 0, type = "Alpha")
 ```
 
-```{r spider-td-difference-fit-output, echo=FALSE, cache=TRUE}
-set.seed(123)
-spider_td_difference_fit <- iNEXTbeta3Dmeta(data=Spider, diversity="TD", order.q=0, effect="difference", datatype="abundance", level=NULL, nboot=10, treatment_order=c("Enhanced","Control"), conf=0.95)
-spider_td_difference_fit$SC
-spider_td_difference_fit$Summary_Gamma
+```{r example-1-plot-alpha-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(TD_abu_ratio, "Alpha", "taxonomic mean patch-level diversity")
 ```
+
+This plot assesses the treatment effect on diversity within a typical patch.
 
-#### Gamma forest plot
 
-Gamma diversity represents the effective diversity of the pooled assemblage within a site and treatment. Here, the effect is the **Enhanced minus Control difference**; the null reference is **0**. Positive values mean a larger measure in Enhanced, whereas negative values mean a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
+To visualize the treatment ratios for compositional differentiation among patches at $q=0$, run:
 
-```{r spider-td-difference-gamma-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_td_difference_fit, order.q=0, type="Gamma")
+```{r example-1-plot-beta-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(TD_abu_ratio, order.q = 0, type = "Beta")
 ```
 
-```{r spider-td-difference-gamma-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_td_difference_fit, order.q=0, num_round=3, range=NULL, type="Gamma"),
-         error=function(e) cat("**Gamma forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-1-plot-beta, eval=run_examples, echo=FALSE, fig.width=12, fig.height=7.5, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in taxonomic among-patch differentiation at q = 0 for spider abundance data. The title gives the common sample coverage."}
+ggiNEXTmeta(TD_abu_ratio, order.q = 0, type = "Beta")
 ```
 
-#### Alpha forest plot
+```{r example-1-plot-beta-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(TD_abu_ratio, "Beta", "taxonomic among-patch differentiation")
+```
 
-Alpha diversity represents the average within-assemblage effective diversity standardized at the target coverage. Here, the effect is the **Enhanced minus Control difference**; the null reference is **0**. Positive values mean a larger measure in Enhanced, whereas negative values mean a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
+This plot assesses the extent of compositional differentiation among patches; a larger beta value does not necessarily imply larger gamma diversity.
 
-```{r spider-td-difference-alpha-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_td_difference_fit, order.q=0, type="Alpha")
-```
 
-```{r spider-td-difference-alpha-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_td_difference_fit, order.q=0, num_round=3, range=NULL, type="Alpha"),
-         error=function(e) cat("**Alpha forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
-```
-#### Beta forest plot
+To visualize the treatment ratios for Jaccard-type turnover, standardized for the number of patches at $q=0$, run:
 
-Beta diversity is the multiplicative diversity component (gamma divided by alpha), expressed as the effective number of distinct assemblages. Here, the effect is the **Enhanced minus Control difference**; the null reference is **0**. Positive values mean a larger measure in Enhanced, whereas negative values mean a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
+```{r example-1-plot-1-s-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(TD_abu_ratio, order.q = 0, type = "1-S")
+```
 
-```{r spider-td-difference-beta-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_td_difference_fit, order.q=0, type="Beta")
+```{r example-1-plot-1-s, eval=run_examples, echo=FALSE, fig.width=12, fig.height=7.5, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in taxonomic Jaccard-type turnover at q = 0 for spider abundance data. The title gives the common sample coverage."}
+ggiNEXTmeta(TD_abu_ratio, order.q = 0, type = "1-S")
 ```
 
-```{r spider-td-difference-beta-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_td_difference_fit, order.q=0, num_round=3, range=NULL, type="Beta"),
-         error=function(e) cat("**Beta forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-1-plot-1-s-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(TD_abu_ratio, "1-S", "taxonomic Jaccard-type turnover")
 ```
-#### 1-S forest plot
 
-The 1-S index is a normalized dissimilarity derived from beta diversity and scaled to represent among-assemblage differentiation. Here, the effect is the **Enhanced minus Control difference**; the null reference is **0**. Positive values mean a larger measure in Enhanced, whereas negative values mean a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
+This plot assesses turnover on a dissimilarity scale that accounts for the number of patches; the ratio of dissimilarities is not itself bounded by one.
 
-```{r spider-td-difference-1s-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_td_difference_fit, order.q=0, type="1-S")
-```
 
-```{r spider-td-difference-1s-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_td_difference_fit, order.q=0, num_round=3, range=NULL, type="1-S"),
-         error=function(e) cat("**1-S forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
-```
-### EXAMPLE 3: Hoverfly incidence raw data — treatment response ratios
+#### Overall treatment effect ratios across TD, PD and FD
+
+The following table summarizes the pooled treatment effect ratios (Enhanced divided by Control) for gamma, alpha, beta and 1–S dissimilarity at all three diversity orders across the 11 spider sites. To complete the comparison, fit PD and FD using their default AUC measures in addition to the TD analysis in Example 1; the same coverage rule, 10 bootstrap replications, 95% confidence level and seed are used.
 
-This example applies the meta-analysis to sampling-unit-based hoverfly incidence records. Within each Site × Treatment × Patch combination, species detections are organized into incidence matrices; the response ratio compares Enhanced with Control at a common coverage level.
+```{r spider-3d-fits-code, echo=TRUE, eval=FALSE}
+data("Spider_tree")
+data("Spider_distM")
+PD_abu_ratio <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "PD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95, PDtree = Spider_tree, PDtype = "AUC", PDcut_number = 30)
+FD_abu_ratio <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "FD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95, FDdistM = Spider_distM, FDtype = "AUC", FDcut_number = 30)
+```
 
-```{r hoverfly-td-ratio-fit-example, eval=FALSE}
-hoverfly_td_ratio_fit <- iNEXTbeta3Dmeta(data=Hoverfly, diversity="TD", order.q=0, effect="ratio", datatype="incidence_raw", level=NULL, nboot=10, treatment_order=c("Enhanced","Control"), conf=0.95)
+```{r spider-3d-fits, echo=FALSE, eval=run_examples, include=FALSE}
+data("Spider_tree")
+data("Spider_distM")
+set.seed(2026)
+PD_abu_ratio <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "PD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95, PDtree = Spider_tree, PDtype = "AUC", PDcut_number = 30)
+set.seed(2026)
+FD_abu_ratio <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "FD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95, FDdistM = Spider_distM, FDtype = "AUC", FDcut_number = 30)
 ```
 
-```{r hoverfly-td-ratio-fit-output, echo=FALSE, cache=TRUE}
-set.seed(123)
-hoverfly_td_ratio_fit <- iNEXTbeta3Dmeta(data=Hoverfly, diversity="TD", order.q=0, effect="ratio", datatype="incidence_raw", level=NULL, nboot=10, treatment_order=c("Enhanced","Control"), conf=0.95)
-hoverfly_td_ratio_fit$SC
-hoverfly_td_ratio_fit$Summary_Gamma
+```{r spider-3d-table, eval=run_examples, echo=FALSE}
+knitr::kable(pooled_ratio_table(TD_abu_ratio, PD_abu_ratio, FD_abu_ratio, 11L),
+             caption = "Overall treatment effect ratios for spider abundance data.")
 ```
 
-#### Gamma forest plot
+An asterisk (*) indicates a statistically significant effect at the 95% confidence level (the interval excludes 1). A bracketed site count indicates that fewer than 11 sites contributed to the pooled result; NA indicates no valid pooled result. Ratio estimation requires strictly positive estimates in both treatments; non-positive dissimilarities can therefore exclude sites.
 
-Gamma diversity represents the effective diversity of the pooled assemblage within a site and treatment. Here, the effect is the **Enhanced/Control response ratio**; the null reference is **1**. A value above 1 means a larger measure in Enhanced, whereas a value below 1 means a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
+#### Interpreting the relative contributions of alpha and beta diversity
 
-```{r hoverfly-td-ratio-gamma-forest-example, eval=FALSE}
-ggiNEXTmeta(hoverfly_td_ratio_fit, order.q=0, type="Gamma")
-```
+Because iNEXT.meta adopts the multiplicative diversity decomposition ($\gamma = \alpha \times \beta$), the site-level treatment effect ratio for gamma diversity equals the product of the corresponding treatment ratios for alpha and beta diversity, i.e., $\mathrm{Ratio}_{\gamma} = \mathrm{Ratio}_{\alpha} \times \mathrm{Ratio}_{\beta}$ within each individual site. However, the pooled gamma ratio obtained from the meta-analysis may differ from the exact product of the pooled alpha and beta ratios because the weights assigned to individual sites generally differ among the three diversity components. Comparing the pooled treatment effect ratios across the gamma, alpha, and beta forest plots allows users to assess the relative contributions of patch-level diversity (alpha) and among-patch differentiation (beta) to the overall landscape-level treatment effect (gamma).
 
-```{r hoverfly-td-ratio-gamma-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(hoverfly_td_ratio_fit, order.q=0, num_round=3, range=NULL, type="Gamma"),
-         error=function(e) cat("**Gamma forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-1-relative-contributions, eval=run_examples, echo=FALSE, results="asis"}
+get_pooled_ratio <- function(fit, measure, q = 0) {
+  tab <- fit[[paste0("Summary_", measure)]]
+  if (is.null(tab) || !nrow(tab)) return(NA_real_)
+  pooled <- tab[tab$Site == "Meta-analysis" & tab$Order.q == q, , drop = FALSE]
+  if (nrow(pooled) != 1L) return(NA_real_)
+  pooled$Ratio[1]
+}
+rg <- get_pooled_ratio(TD_abu_ratio, "Gamma")
+ra <- get_pooled_ratio(TD_abu_ratio, "Alpha")
+rb <- get_pooled_ratio(TD_abu_ratio, "Beta")
+if (all(is.finite(c(rg, ra, rb)))) {
+  cat(sprintf("For taxonomic diversity at $q=0$, the pooled gamma, alpha and beta ratios are %.3f, %.3f and %.3f, respectively. The product of the pooled alpha and beta ratios is %.3f, compared with the pooled gamma ratio of %.3f. These independently pooled quantities need not be equal.\n\n",
+              rg, ra, rb, ra * rb, rg))
+}
 ```
 
-#### Alpha forest plot
+Similar interpretations of the relative contributions of alpha and beta diversity to gamma diversity can be made for all three diversity dimensions (TD, PD, and FD) and all three diversity orders ($q=0,1,2$).
 
-Alpha diversity represents the average within-assemblage effective diversity standardized at the target coverage. Here, the effect is the **Enhanced/Control response ratio**; the null reference is **1**. A value above 1 means a larger measure in Enhanced, whereas a value below 1 means a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
+The Jaccard-type turnover index (1–S) provides complementary information on among-patch species turnover after accounting for differences in the number of patches across sites. Changes in compositional differentiation need not follow the same direction as changes in patch-level or district-level diversity.
 
-```{r hoverfly-td-ratio-alpha-forest-example, eval=FALSE}
-ggiNEXTmeta(hoverfly_td_ratio_fit, order.q=0, type="Alpha")
-```
+### Example 2: Analyze the demo incidence data (Hoverfly) for taxonomic diversity using the "Ratio" criterion
 
-```{r hoverfly-td-ratio-alpha-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(hoverfly_td_ratio_fit, order.q=0, num_round=3, range=NULL, type="Alpha"),
-         error=function(e) cat("**Alpha forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
-```
-#### Beta forest plot
+With the demo data and default coverage rule, the common sample coverage is automatically determined by `level = NULL`, and the actual value is reported in the output. We use `set.seed(2026)` for reproducibility.
 
-Beta diversity is the multiplicative diversity component (gamma divided by alpha), expressed as the effective number of distinct assemblages. Here, the effect is the **Enhanced/Control response ratio**; the null reference is **1**. A value above 1 means a larger measure in Enhanced, whereas a value below 1 means a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
+We next use the `Hoverfly` incidence raw data to compute coverage-standardized taxonomic diversity and dissimilarity across eight sites. The procedure is parallel to Example 1, except that `datatype = "incidence_raw"` is specified. The effect criterion remains Ratio, with Enhanced divided by Control, and all other analysis settings are retained.
 
-```{r hoverfly-td-ratio-beta-forest-example, eval=FALSE}
-ggiNEXTmeta(hoverfly_td_ratio_fit, order.q=0, type="Beta")
-```
+As in Example 1, the common sample coverage is automatically determined by setting `level = NULL`. The selected coverage level is reported in the `SC` component of the output. All diversity and dissimilarity estimates are standardized to this common level of sample coverage, enabling meaningful comparisons between the two treatments across the eight sites.
+
+**Reference-sample information.** Unlike abundance data, the reference-sample information is expressed in terms of sampling units (`T`), total incidences (`U`), and the incidence frequency counts `Q1`–`Q5`. The following code displays the summary.
+
 
-```{r hoverfly-td-ratio-beta-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(hoverfly_td_ratio_fit, order.q=0, num_round=3, range=NULL, type="Beta"),
-         error=function(e) cat("**Beta forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-2-info, echo=TRUE, eval=TRUE}
+info_2 <- DataInfobeta3Dmeta(
+  data = Hoverfly, diversity = "TD", datatype = "incidence_raw")
+head(info_2$DataInfo)
+info_2$Summary_Coverage
 ```
-#### 1-S forest plot
 
-The 1-S index is a normalized dissimilarity derived from beta diversity and scaled to represent among-assemblage differentiation. Here, the effect is the **Enhanced/Control response ratio**; the null reference is **1**. A value above 1 means a larger measure in Enhanced, whereas a value below 1 means a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
 
-```{r hoverfly-td-ratio-1s-forest-example, eval=FALSE}
-ggiNEXTmeta(hoverfly_td_ratio_fit, order.q=0, type="1-S")
+**Meta-analysis of standardized estimates.** Run the following code to estimate the treatment effects for all seven measures and diversity orders 0, 1, and 2. The returned object contains the common coverage (`SC`) and seven summary data frames. For illustration, the code displays the gamma diversity table at $q=0$, including the site-specific treatment estimates, ratios, standard errors, confidence limits, weights, and the pooled meta-analysis result.
+
+```{r example-2-fit-code, eval=FALSE, echo=TRUE}
+TD_inc_ratio <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
 ```
 
-```{r hoverfly-td-ratio-1s-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(hoverfly_td_ratio_fit, order.q=0, num_round=3, range=NULL, type="1-S"),
-         error=function(e) cat("**1-S forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-2-fit, eval=run_examples, include=FALSE, echo=FALSE}
+set.seed(2026)
+TD_inc_ratio <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
 ```
-### EXAMPLE 4: Hoverfly incidence raw data — treatment differences
 
-This example analyzes the same hoverfly incidence data with `effect="difference"`. A positive result indicates a higher coverage-standardized measure for Enhanced, whereas a negative result indicates a higher measure for Control.
+The common coverage and the selected summary table are displayed below.
 
-```{r hoverfly-td-difference-fit-example, eval=FALSE}
-hoverfly_td_difference_fit <- iNEXTbeta3Dmeta(data=Hoverfly, diversity="TD", order.q=0, effect="difference", datatype="incidence_raw", level=NULL, nboot=10, treatment_order=c("Enhanced","Control"), conf=0.95)
+```{r example-2-fit-table, eval=run_examples, echo=TRUE}
+TD_inc_ratio$SC
+subset(TD_inc_ratio$Summary_Gamma, Order.q == 0)
 ```
 
-```{r hoverfly-td-difference-fit-output, echo=FALSE, cache=TRUE}
-set.seed(123)
-hoverfly_td_difference_fit <- iNEXTbeta3Dmeta(data=Hoverfly, diversity="TD", order.q=0, effect="difference", datatype="incidence_raw", level=NULL, nboot=10, treatment_order=c("Enhanced","Control"), conf=0.95)
-hoverfly_td_difference_fit$SC
-hoverfly_td_difference_fit$Summary_Gamma
-```
 
-#### Gamma forest plot
+To visualize the treatment ratios for district-level diversity at $q=0$, run:
 
-Gamma diversity represents the effective diversity of the pooled assemblage within a site and treatment. Here, the effect is the **Enhanced minus Control difference**; the null reference is **0**. Positive values mean a larger measure in Enhanced, whereas negative values mean a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
+```{r example-2-plot-gamma-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(TD_inc_ratio, order.q = 0, type = "Gamma")
+```
 
-```{r hoverfly-td-difference-gamma-forest-example, eval=FALSE}
-ggiNEXTmeta(hoverfly_td_difference_fit, order.q=0, type="Gamma")
+```{r example-2-plot-gamma, eval=run_examples, echo=FALSE, fig.width=12, fig.height=6.3, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in taxonomic district-level diversity at q = 0 for hoverfly incidence data. The title gives the common sample coverage."}
+ggiNEXTmeta(TD_inc_ratio, order.q = 0, type = "Gamma")
 ```
 
-```{r hoverfly-td-difference-gamma-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(hoverfly_td_difference_fit, order.q=0, num_round=3, range=NULL, type="Gamma"),
-         error=function(e) cat("**Gamma forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-2-plot-gamma-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(TD_inc_ratio, "Gamma", "taxonomic district-level diversity")
 ```
 
-#### Alpha forest plot
+This plot assesses whether the treatment changes the diversity of the district as a whole.
 
-Alpha diversity represents the average within-assemblage effective diversity standardized at the target coverage. Here, the effect is the **Enhanced minus Control difference**; the null reference is **0**. Positive values mean a larger measure in Enhanced, whereas negative values mean a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
 
-```{r hoverfly-td-difference-alpha-forest-example, eval=FALSE}
-ggiNEXTmeta(hoverfly_td_difference_fit, order.q=0, type="Alpha")
+To visualize the treatment ratios for mean patch-level diversity at $q=0$, run:
+
+```{r example-2-plot-alpha-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(TD_inc_ratio, order.q = 0, type = "Alpha")
+```
+
+```{r example-2-plot-alpha, eval=run_examples, echo=FALSE, fig.width=12, fig.height=6.3, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in taxonomic mean patch-level diversity at q = 0 for hoverfly incidence data. The title gives the common sample coverage."}
+ggiNEXTmeta(TD_inc_ratio, order.q = 0, type = "Alpha")
 ```
 
-```{r hoverfly-td-difference-alpha-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(hoverfly_td_difference_fit, order.q=0, num_round=3, range=NULL, type="Alpha"),
-         error=function(e) cat("**Alpha forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-2-plot-alpha-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(TD_inc_ratio, "Alpha", "taxonomic mean patch-level diversity")
 ```
+
+This plot assesses the treatment effect on diversity within a typical patch.
 
-#### Beta forest plot
 
-Beta diversity is the multiplicative diversity component (gamma divided by alpha), expressed as the effective number of distinct assemblages. Here, the effect is the **Enhanced minus Control difference**; the null reference is **0**. Positive values mean a larger measure in Enhanced, whereas negative values mean a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
+To visualize the treatment ratios for compositional differentiation among patches at $q=0$, run:
 
-```{r hoverfly-td-difference-beta-forest-example, eval=FALSE}
-ggiNEXTmeta(hoverfly_td_difference_fit, order.q=0, type="Beta")
+```{r example-2-plot-beta-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(TD_inc_ratio, order.q = 0, type = "Beta")
 ```
 
-```{r hoverfly-td-difference-beta-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(hoverfly_td_difference_fit, order.q=0, num_round=3, range=NULL, type="Beta"),
-         error=function(e) cat("**Beta forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-2-plot-beta, eval=run_examples, echo=FALSE, fig.width=12, fig.height=6.3, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in taxonomic among-patch differentiation at q = 0 for hoverfly incidence data. The title gives the common sample coverage."}
+ggiNEXTmeta(TD_inc_ratio, order.q = 0, type = "Beta")
 ```
 
-#### 1-S forest plot
+```{r example-2-plot-beta-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(TD_inc_ratio, "Beta", "taxonomic among-patch differentiation")
+```
+
+This plot assesses the extent of compositional differentiation among patches; a larger beta value does not necessarily imply larger gamma diversity.
+
 
-The 1-S index is a normalized dissimilarity derived from beta diversity and scaled to represent among-assemblage differentiation. Here, the effect is the **Enhanced minus Control difference**; the null reference is **0**. Positive values mean a larger measure in Enhanced, whereas negative values mean a larger measure in Control. Each site is shown with its point estimate and confidence interval; the final diamond summarizes the pooled estimate. Confidence intervals crossing the null line do not exclude a zero treatment effect (on the relevant effect scale) at the indicated confidence level. Interpret the results at the standardized sample coverage (SC) displayed in the figure title.
+To visualize the treatment ratios for Jaccard-type turnover, standardized for the number of patches at $q=0$, run:
 
-```{r hoverfly-td-difference-1s-forest-example, eval=FALSE}
-ggiNEXTmeta(hoverfly_td_difference_fit, order.q=0, type="1-S")
+```{r example-2-plot-1-s-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(TD_inc_ratio, order.q = 0, type = "1-S")
 ```
 
-```{r hoverfly-td-difference-1s-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(hoverfly_td_difference_fit, order.q=0, num_round=3, range=NULL, type="1-S"),
-         error=function(e) cat("**1-S forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-2-plot-1-s, eval=run_examples, echo=FALSE, fig.width=12, fig.height=6.3, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in taxonomic Jaccard-type turnover at q = 0 for hoverfly incidence data. The title gives the common sample coverage."}
+ggiNEXTmeta(TD_inc_ratio, order.q = 0, type = "1-S")
 ```
-## <span style="color:blue;">PHYLOGENETIC DIVERSITY (PD): META-ANALYSIS VIA EXAMPLES</span>
 
-Phylogenetic diversity (PD) incorporates the evolutionary relationships among species rather than treating all species as equally distinct. In the Hill–Chao framework used here, **mean phylogenetic diversity (meanPD)** expresses diversity as an effective number of equally divergent lineages. Thus, treatment effects on PD can reveal differences in evolutionary composition that are not apparent from taxonomic diversity alone. As with TD, `iNEXTbeta3Dmeta()` estimates coverage-standardized gamma, alpha and beta diversity, and four dissimilarity measures (`1-C`, `1-U`, `1-V` and `1-S`) for each study/site, before combining the treatment effects by meta-analysis. The output is a set of **forest plots**, not rarefaction/extrapolation curves.
+```{r example-2-plot-1-s-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(TD_inc_ratio, "1-S", "taxonomic Jaccard-type turnover")
+```
 
-The required PD input is `PDtree`, a phylogenetic tree with branch lengths and tip labels matching species in the abundance or incidence dataset. This vignette uses the included `Spider_tree` for the Spider example. The phylogenetic diversity analysis provides two measures via `PDtype`:
+This plot assesses turnover on a dissimilarity scale that accounts for the number of patches; the ratio of dissimilarities is not itself bounded by one.
 
-1. **`PDtype = "meanPD"`:** Evaluates phylogenetic diversity at a specified reference time. `PDreftime` specifies that time; when `PDreftime = NULL`, the reference time defaults to the root age of the tree spanning the pooled observed species. At a fixed reference time, meanPD is an effective number of lineages, whereas phylogenetic diversity (PD) measures effective total branch length; they are related by `PD = meanPD × Reftime`. Selecting a reference time can affect the level of phylogenetic resolution emphasized by the analysis.
-2. **`PDtype = "AUC"`:** Provides an overall phylogenetic diversity measure by integrating and averaging meanPD over reference times from zero to the root age. It avoids relying on a single selected reference time and summarizes phylogenetic information across evolutionary depths. This is the default for `iNEXTbeta3Dmeta()`.
 
-For AUC analysis, `PDcut_number` controls the number of equally spaced integration points used to approximate the integral; its default is 30 and the minimum is 3. Increasing this number may improve numerical precision at the expense of computation. `PDreftime` is relevant only to the `meanPD` option and does not need to be supplied for AUC. As in the TD examples, `level = NULL` requests an automatically selected common coverage target; the selected coverage is shown in each forest-plot title.
+#### Overall treatment effect ratios across TD, PD and FD
 
-For the treatment comparisons below, `effect = "ratio"` is used with `treatment_order = c("Enhanced", "Control")`. Ratios greater than 1 indicate higher phylogenetic diversity or dissimilarity under Enhanced; ratios below 1 indicate higher values under Control. The vertical reference line is 1. Individual rows represent site-specific effects, while the final diamond denotes the pooled estimate. Confidence intervals spanning 1 do not exclude equal values between treatments at the reported confidence level.
+The comparison across the eight hoverfly sites is completed after Examples 5 and 6 below, which provide the PD and FD AUC analyses using the same coverage rule, 10 bootstrap replications, 95% confidence level and seed as Example 2.
 
-### EXAMPLE 5: Spider abundance data — phylogenetic diversity (PD AUC)
 
-The Spider dataset contains counts for two treatments across study sites. The `Spider_tree` object provides the corresponding evolutionary tree. We calculate the **AUC-based mean phylogenetic diversity** (`PDtype = "AUC"`) using 30 reference-time integration points, diversity order `q = 0`, and `nboot = 10` bootstrap replications. The analysis then compares Enhanced and Control at a common coverage across sites. The code below generates the seven summary components; the following figures show four selected measures from those outputs.
 
-```{r spider-pd-auc-fit-example, eval=FALSE}
-spider_pd_auc_fit <- iNEXTbeta3Dmeta(data=Spider, diversity="PD", order.q=0, effect="ratio", datatype="abundance", level=NULL, nboot=10, treatment_order=c("Enhanced","Control"), conf=0.95, PDtree=Spider_tree, PDtype="AUC", PDcut_number=30)
-```
+As illustrated in Example 1, the treatment effect on gamma diversity can be further interpreted by examining the corresponding effects on alpha and beta diversity. The alpha component reflects changes in mean patch-level diversity, whereas the beta component reflects changes in compositional differentiation among patches.
 
-```{r spider-pd-auc-fit-output, echo=FALSE, cache=TRUE}
-set.seed(123)
-spider_pd_auc_fit <- iNEXTbeta3Dmeta(data=Spider, diversity="PD", order.q=0, effect="ratio", datatype="abundance", level=NULL, nboot=10, treatment_order=c("Enhanced","Control"), conf=0.95, PDtree=Spider_tree, PDtype="AUC", PDcut_number=30)
-spider_pd_auc_fit$SC
-spider_pd_auc_fit$Summary_Gamma
-```
+The forest plot for the Jaccard-type turnover index (1–S) provides a complementary assessment of among-patch species turnover after accounting for differences in the number of patches across sites. Together, these results provide a more comprehensive assessment of how the Enhanced treatment affects biodiversity at both the patch and district levels.
+
+### Example 3: Analyze the demo abundance data (Spider) for taxonomic diversity using the "Difference" criterion
 
-#### Gamma forest plot
+With the demo data and default coverage rule, the common sample coverage is automatically determined by `level = NULL`, and the actual value is reported in the output. We use `set.seed(2026)` for reproducibility.
 
-The **phylogenetic gamma diversity** is the AUC-based effective lineage diversity of the pooled assemblage within each site and treatment. The plot compares Enhanced with Control through their ratio at the selected coverage. A ratio above 1 means that the pooled Enhanced assemblages contain greater AUC-based evolutionary diversity; the diamond summarizes the pooled treatment ratio across sites. The no-effect ratio is **1**, and a confidence interval containing 1 does not exclude no treatment difference at the stated confidence level. Interpret the estimates at the sample coverage printed in the plot title.
+Once users are familiar with the ratio criterion in Examples 1 and 2, they can explore treatment effects expressed as absolute differences. Here we return to the spider abundance data and change only the effect criterion to `effect = "difference"`. The effect is Enhanced minus Control, rather than Enhanced divided by Control. The same three diversity orders and automatic coverage rule are used.
 
-```{r spider-pd-auc-gamma-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_pd_auc_fit, order.q=0, type="Gamma")
+The following code computes the seven sets of treatment effects; for illustration, we display the taxonomic alpha diversity results at $q=0$.
+
+
+```{r example-3-fit-code, eval=FALSE, echo=TRUE}
+TD_abu_difference <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "difference", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
+```
+
+```{r example-3-fit, eval=run_examples, include=FALSE, echo=FALSE}
+set.seed(2026)
+TD_abu_difference <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "difference", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
 ```
+
+The common coverage and the selected summary table are displayed below.
 
-```{r spider-pd-auc-gamma-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_pd_auc_fit, order.q=0, num_round=3, range=NULL, type="Gamma"),
-         error=function(e) cat("**Gamma forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-3-fit-table, eval=run_examples, echo=TRUE}
+TD_abu_difference$SC
+subset(TD_abu_difference$Summary_Alpha, Order.q == 0)
 ```
 
-#### Alpha forest plot
 
-The **phylogenetic alpha diversity** represents effective lineage diversity within assemblages, averaged according to the alpha-diversity definition used by the estimator. The AUC calculation considers a range of reference times, rather than a single branch-depth cutoff. The forest plot shows how this within-assemblage evolutionary diversity differs between Enhanced and Control across sites. The no-effect ratio is **1**, and a confidence interval containing 1 does not exclude no treatment difference at the stated confidence level. Interpret the estimates at the sample coverage printed in the plot title.
+**Graphic display.** The effect column is now labeled `Difference`, and the confidence intervals are calculated directly on the difference scale. The vertical reference line shifts from 1 to 0. Run the following code to display the alpha diversity forest plot. A pooled interval entirely below zero indicates lower alpha diversity in Enhanced; an interval entirely above zero indicates higher alpha diversity in Enhanced. Other measures and orders can be selected without rerunning the analysis.
+
+```{r example-3-plot-alpha-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(TD_abu_difference, order.q = 0, type = "Alpha")
+```
 
-```{r spider-pd-auc-alpha-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_pd_auc_fit, order.q=0, type="Alpha")
+```{r example-3-plot-alpha, eval=run_examples, echo=FALSE, fig.width=12, fig.height=7.5, out.width="100%", fig.cap="Forest plot of differences (Enhanced minus Control) in taxonomic mean patch-level diversity at q = 0 for spider abundance data. The title gives the common sample coverage."}
+ggiNEXTmeta(TD_abu_difference, order.q = 0, type = "Alpha")
 ```
 
-```{r spider-pd-auc-alpha-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_pd_auc_fit, order.q=0, num_round=3, range=NULL, type="Alpha"),
-         error=function(e) cat("**Alpha forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-3-plot-alpha-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(TD_abu_difference, "Alpha", "taxonomic mean patch-level diversity")
 ```
 
-#### Beta forest plot
+This plot assesses the treatment effect on diversity within a typical patch.
 
-The **phylogenetic beta diversity** is the multiplicative ratio of phylogenetic gamma to alpha diversity. It expresses the effective extent of differentiation in evolutionary lineages among assemblages. Values of the Enhanced/Control treatment ratio above 1 indicate greater phylogenetic differentiation under Enhanced; a pooled ratio below 1 indicates the reverse. The no-effect ratio is **1**, and a confidence interval containing 1 does not exclude no treatment difference at the stated confidence level. Interpret the estimates at the sample coverage printed in the plot title.
 
-```{r spider-pd-auc-beta-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_pd_auc_fit, order.q=0, type="Beta")
+### Example 4: Analyze the demo incidence data (Hoverfly) for taxonomic diversity using the "Difference" criterion
+
+With the demo data and default coverage rule, the common sample coverage is automatically determined by `level = NULL`, and the actual value is reported in the output. We use `set.seed(2026)` for reproducibility.
+
+This example applies the difference criterion to the hoverfly incidence raw data. It follows Example 3, but uses `data = Hoverfly` and `datatype = "incidence_raw"`. Treatment effects are the differences between Enhanced and Control in coverage-standardized estimates, with the same coverage selection and bootstrap settings as in Example 2. For illustration, the output and forest plot below focus on taxonomic alpha diversity at $q=0$.
+
+
+```{r example-4-fit-code, eval=FALSE, echo=TRUE}
+TD_inc_difference <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "difference", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
+```
+
+```{r example-4-fit, eval=run_examples, include=FALSE, echo=FALSE}
+set.seed(2026)
+TD_inc_difference <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "difference", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
 ```
+
+The common coverage and the selected summary table are displayed below.
 
-```{r spider-pd-auc-beta-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_pd_auc_fit, order.q=0, num_round=3, range=NULL, type="Beta"),
-         error=function(e) cat("**Beta forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-4-fit-table, eval=run_examples, echo=TRUE}
+TD_inc_difference$SC
+subset(TD_inc_difference$Summary_Alpha, Order.q == 0)
 ```
 
-#### 1-S forest plot
 
-The **phylogenetic 1-S index** is a normalized dissimilarity derived from phylogenetic beta diversity. It reflects differentiation in the evolutionary composition of assemblages, rather than simply the number of observed species. The forest plot compares this measure between Enhanced and Control using a site-specific response ratio and a pooled estimate. The no-effect ratio is **1**, and a confidence interval containing 1 does not exclude no treatment difference at the stated confidence level. Interpret the estimates at the sample coverage printed in the plot title.
+**Graphic display.** The effect column is now labeled `Difference`, and the confidence intervals are calculated directly on the difference scale. The vertical reference line shifts from 1 to 0. Run the following code to display the alpha diversity forest plot. A pooled interval entirely below zero indicates lower alpha diversity in Enhanced; an interval entirely above zero indicates higher alpha diversity in Enhanced. Other measures and orders can be selected without rerunning the analysis.
 
-```{r spider-pd-auc-1s-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_pd_auc_fit, order.q=0, type="1-S")
+```{r example-4-plot-alpha-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(TD_inc_difference, order.q = 0, type = "Alpha")
 ```
 
-```{r spider-pd-auc-1s-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_pd_auc_fit, order.q=0, num_round=3, range=NULL, type="1-S"),
-         error=function(e) cat("**1-S forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-4-plot-alpha, eval=run_examples, echo=FALSE, fig.width=12, fig.height=6.3, out.width="100%", fig.cap="Forest plot of differences (Enhanced minus Control) in taxonomic mean patch-level diversity at q = 0 for hoverfly incidence data. The title gives the common sample coverage."}
+ggiNEXTmeta(TD_inc_difference, order.q = 0, type = "Alpha")
 ```
-## <span style="color:blue;">FUNCTIONAL DIVERSITY (FD): META-ANALYSIS VIA EXAMPLES</span>
 
-Functional diversity (FD) takes account of differences in species traits rather than relying only on species identity or evolutionary history. Within the Hill–Chao framework, FD expresses the effective number of functional groups represented in an assemblage. Consequently, a treatment may change functional gamma, alpha or beta diversity even when changes in taxonomic diversity are small. `iNEXTbeta3Dmeta()` calculates coverage-standardized FD and four associated dissimilarity measures within each study/site and combines **treatment effects** through meta-analysis; the plots below summarize those treatment comparisons.
+```{r example-4-plot-alpha-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(TD_inc_difference, "Alpha", "taxonomic mean patch-level diversity")
+```
 
-The essential input is `FDdistM`, a species-by-species functional distance matrix covering the species in the dataset. Matrix row and column labels must correspond to species names, and the distances are normally nonnegative, symmetric, and zero along the diagonal. Trait distances may, for example, be computed using Gower distance. Here the example uses the supplied `Spider_distM` matrix. Two FD measures can be selected through `FDtype`:
+This plot assesses the treatment effect on diversity within a typical patch.
 
-1. **`FDtype = "tau_value"`:** Estimates functional diversity at a specified functional-distinctiveness threshold, τ. `FDtau` specifies the threshold and allows the analyst to focus on a chosen degree of functional differentiation. In the current meta-analysis implementation, if `FDtau = NULL`, the underlying computation derives its default threshold from the data pooled **within each treatment**, so the default threshold may differ between treatments. A common, explicitly supplied `FDtau` is preferable when the scientific question requires comparison at exactly the same threshold.
-2. **`FDtype = "AUC"`:** Integrates the functional diversity tau-profile over threshold values from 0 to 1 and provides a summary across the full range, rather than relying on one threshold. This is the default FD option and is used in Example 6.
 
-For FD AUC, `FDcut_number` specifies the number of equally spaced integration points between 0 and 1 (default 30, minimum 3). More points may improve numerical approximation, although at greater computational cost. The results report gamma diversity for pooled assemblages, alpha diversity for within-assemblage diversity, beta diversity for their multiplicative relationship, and normalized functional dissimilarities for among-assemblage differentiation.
+### Example 5: Analyze the demo incidence data (Hoverfly) for phylogenetic diversity using the "Ratio" criterion
 
-We use the Spider abundance data, `FDtype = "AUC"`, and a common coverage selected with `level = NULL`. Effects are Enhanced/Control response ratios; 1 is the no-effect value. A ratio greater than 1 represents higher AUC-based functional diversity or dissimilarity in Enhanced, while a ratio below 1 favors Control. Each forest plot gives site-level estimates and confidence intervals together with a pooled estimate. These are **effects on functional diversity**, not absolute trait distances or tau-profile curves.
+With the demo data and default coverage rule, the common sample coverage is automatically determined by `level = NULL`, and the actual value is reported in the output. We use `set.seed(2026)` for reproducibility.
 
-### EXAMPLE 6: Spider abundance data — functional diversity (FD AUC)
+As with taxonomic diversity, iNEXT.meta computes coverage-standardized phylogenetic gamma, alpha, and beta diversity and the corresponding four classes of dissimilarity measures. In addition to the species incidence raw data, the analysis requires a phylogenetic tree covering the observed species. Here we use `Hoverfly_tree` and assess the ratios of phylogenetic diversity between Enhanced and Control across eight sites.
 
-The same Spider abundance data are combined with `Spider_distM`, the species pairwise functional distance matrix. We use **AUC-based functional diversity** (`FDtype = "AUC"`) with 30 integration points covering τ from 0 to 1. At order `q = 0`, the standardized functional gamma, alpha and beta diversities and the functional dissimilarity measures are estimated for Enhanced and Control at a common coverage. Site-specific treatment ratios and the pooled summary are presented below. The numerical results should not be interpreted as calculations at a single τ value.
+Two phylogenetic diversity measures are available:
 
-```{r spider-fd-auc-fit-example, eval=FALSE}
-spider_fd_auc_fit <- iNEXTbeta3Dmeta(data=Spider, diversity="FD", order.q=0, effect="ratio", datatype="abundance", level=NULL, nboot=10, treatment_order=c("Enhanced","Control"), conf=0.95, FDdistM=Spider_distM, FDtype="AUC", FDcut_number=30)
-```
+1. **MeanPD at a specified reference time.** At a specified time $T$, meanPD is interpreted as the effective number of lineages with lineage length $T$. The reference time determines the time scale of the comparison. With `PDreftime = NULL`, the prepared tree depth is used as the common reference time for all sites and treatments. A large reference time can yield relatively low meanPD values because the effective number of lineages with a long lineage length is necessarily limited.
+2. **AUC over all plausible reference times.** The default `PDtype = "AUC"` integrates and averages the meanPD curve from zero to the root age used in the calculation. This provides an overall measure across reference times and is less dependent on a single reference time. `PDcut_number` determines the number of equally spaced integration points (30 by default, minimum 10 in iNEXT.meta). Numerical integration increases computation time.
+
+**Reference-sample information.** The following code examines the incidence reference samples and the PD AUC integration limits in addition to the basic coverage information.
 
-```{r spider-fd-auc-fit-output, echo=FALSE, cache=TRUE}
-set.seed(123)
-spider_fd_auc_fit <- iNEXTbeta3Dmeta(data=Spider, diversity="FD", order.q=0, effect="ratio", datatype="abundance", level=NULL, nboot=10, treatment_order=c("Enhanced","Control"), conf=0.95, FDdistM=Spider_distM, FDtype="AUC", FDcut_number=30)
-spider_fd_auc_fit$SC
-spider_fd_auc_fit$Summary_Gamma
+
+```{r example-5-info, echo=TRUE, eval=TRUE}
+info_5 <- DataInfobeta3Dmeta(
+  data = Hoverfly, diversity = "PD", datatype = "incidence_raw", PDtree = Hoverfly_tree, PDtype = "AUC")
+head(info_5$DataInfo)
+info_5$Summary_Coverage
 ```
+
 
-#### Gamma forest plot
+**Meta-analysis of standardized estimates.** Run the following code to estimate the treatment effects for all seven measures and diversity orders 0, 1, and 2. The returned object contains the common coverage (`SC`) and seven summary data frames. For illustration, the code displays the gamma diversity table at $q=0$, including the site-specific treatment estimates, ratios, standard errors, confidence limits, weights, and the pooled meta-analysis result.
 
-The **functional gamma diversity** summarizes AUC-based functional diversity for the pooled assemblage within a study/site and treatment. Because AUC integrates over distinctiveness thresholds, the result reflects the overall spread of functional differences rather than FD at one selected τ. The figure displays the Enhanced/Control ratio for each site and its pooled estimate. The no-effect ratio is **1**, and a confidence interval containing 1 does not exclude no treatment difference at the stated confidence level. Interpret the estimates at the sample coverage printed in the plot title.
+```{r example-5-fit-code, eval=FALSE, echo=TRUE}
+PD_inc_ratio <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "PD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95,
+  PDtree = Hoverfly_tree, PDtype = "AUC", PDcut_number = 30)
+```
 
-```{r spider-fd-auc-gamma-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_fd_auc_fit, order.q=0, type="Gamma")
+```{r example-5-fit, eval=run_examples, include=FALSE, echo=FALSE}
+set.seed(2026)
+PD_inc_ratio <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "PD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95,
+  PDtree = Hoverfly_tree, PDtype = "AUC", PDcut_number = 30)
 ```
+
+The common coverage and the selected summary table are displayed below.
 
-```{r spider-fd-auc-gamma-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_fd_auc_fit, order.q=0, num_round=3, range=NULL, type="Gamma"),
-         error=function(e) cat("**Gamma forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-5-fit-table, eval=run_examples, echo=TRUE}
+PD_inc_ratio$SC
+subset(PD_inc_ratio$Summary_Gamma, Order.q == 0)
 ```
 
-#### Alpha forest plot
 
-The **functional alpha diversity** summarizes AUC-based within-assemblage functional diversity. A higher value indicates greater effective diversity of functional groups within assemblages, under the chosen coverage standardization. The forest plot compares Enhanced and Control at that common coverage, with confidence intervals describing uncertainty in the treatment ratio. The no-effect ratio is **1**, and a confidence interval containing 1 does not exclude no treatment difference at the stated confidence level. Interpret the estimates at the sample coverage printed in the plot title.
+To visualize the treatment ratios for district-level diversity at $q=0$, run:
 
-```{r spider-fd-auc-alpha-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_fd_auc_fit, order.q=0, type="Alpha")
+```{r example-5-plot-gamma-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(PD_inc_ratio, order.q = 0, type = "Gamma")
 ```
 
-```{r spider-fd-auc-alpha-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_fd_auc_fit, order.q=0, num_round=3, range=NULL, type="Alpha"),
-         error=function(e) cat("**Alpha forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-5-plot-gamma, eval=run_examples, echo=FALSE, fig.width=12, fig.height=6.3, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in phylogenetic (AUC) district-level diversity at q = 0 for hoverfly incidence data. The title gives the common sample coverage."}
+ggiNEXTmeta(PD_inc_ratio, order.q = 0, type = "Gamma")
 ```
 
-#### Beta forest plot
+```{r example-5-plot-gamma-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(PD_inc_ratio, "Gamma", "phylogenetic (AUC) district-level diversity")
+```
+
+This plot assesses whether the treatment changes the diversity of the district as a whole.
+
 
-The **functional beta diversity** is the multiplicative functional gamma-to-alpha ratio and reflects differentiation in functional composition among assemblages. This measure can respond to changes in species traits even when the corresponding taxonomic beta diversity changes little. The forest plot presents the treatment response ratio for each site and its pooled summary. The no-effect ratio is **1**, and a confidence interval containing 1 does not exclude no treatment difference at the stated confidence level. Interpret the estimates at the sample coverage printed in the plot title.
+To visualize the treatment ratios for mean patch-level diversity at $q=0$, run:
 
-```{r spider-fd-auc-beta-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_fd_auc_fit, order.q=0, type="Beta")
+```{r example-5-plot-alpha-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(PD_inc_ratio, order.q = 0, type = "Alpha")
 ```
 
-```{r spider-fd-auc-beta-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_fd_auc_fit, order.q=0, num_round=3, range=NULL, type="Beta"),
-         error=function(e) cat("**Beta forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-5-plot-alpha, eval=run_examples, echo=FALSE, fig.width=12, fig.height=6.3, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in phylogenetic (AUC) mean patch-level diversity at q = 0 for hoverfly incidence data. The title gives the common sample coverage."}
+ggiNEXTmeta(PD_inc_ratio, order.q = 0, type = "Alpha")
 ```
+
+```{r example-5-plot-alpha-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(PD_inc_ratio, "Alpha", "phylogenetic (AUC) mean patch-level diversity")
+```
+
+This plot assesses the treatment effect on diversity within a typical patch.
+
 
-#### 1-S forest plot
+To visualize the treatment ratios for compositional differentiation among patches at $q=0$, run:
 
-The **functional 1-S index** is a normalized dissimilarity derived from functional beta diversity. Here it summarizes among-assemblage functional differentiation using the AUC approach across τ from 0 to 1. A ratio above 1 indicates greater functional dissimilarity under Enhanced, and a ratio below 1 indicates greater dissimilarity under Control. The no-effect ratio is **1**, and a confidence interval containing 1 does not exclude no treatment difference at the stated confidence level. Interpret the estimates at the sample coverage printed in the plot title.
+```{r example-5-plot-beta-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(PD_inc_ratio, order.q = 0, type = "Beta")
+```
 
-```{r spider-fd-auc-1s-forest-example, eval=FALSE}
-ggiNEXTmeta(spider_fd_auc_fit, order.q=0, type="1-S")
+```{r example-5-plot-beta, eval=run_examples, echo=FALSE, fig.width=12, fig.height=6.3, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in phylogenetic (AUC) among-patch differentiation at q = 0 for hoverfly incidence data. The title gives the common sample coverage."}
+ggiNEXTmeta(PD_inc_ratio, order.q = 0, type = "Beta")
 ```
 
-```{r spider-fd-auc-1s-forest-output, echo=FALSE, fig.width=15, fig.height=7, out.width="100%", results='asis'}
-tryCatch(ggiNEXTmeta(spider_fd_auc_fit, order.q=0, num_round=3, range=NULL, type="1-S"),
-         error=function(e) cat("**1-S forest plot unavailable:** ", conditionMessage(e), "\n\n", sep=""))
+```{r example-5-plot-beta-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(PD_inc_ratio, "Beta", "phylogenetic (AUC) among-patch differentiation")
 ```
+
+This plot assesses the extent of compositional differentiation among patches; a larger beta value does not necessarily imply larger gamma diversity.
+
 
-## <span style="color:red;">DATA INFORMATION: FUNCTION <code style="color:red;">DataInfobeta3Dmeta()</code></span>
+To visualize the treatment ratios for Jaccard-type turnover, standardized for the number of patches at $q=0$, run:
 
-This function provides information for the pooled assemblage (gamma reference sample) and joint assemblage (alpha reference sample) for each Site × Treatment. The returned list contains `DataInfo` and `Summary_Coverage`; the latter summarizes joint-assemblage coverage at `2n` for abundance or `2T` for incidence. We demonstrate **both Spider and Hoverfly for every diversity dimension (TD, PD and FD)**.
+```{r example-5-plot-1-s-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(PD_inc_ratio, order.q = 0, type = "1-S")
+```
+
+```{r example-5-plot-1-s, eval=run_examples, echo=FALSE, fig.width=12, fig.height=6.3, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in phylogenetic (AUC) Jaccard-type turnover at q = 0 for hoverfly incidence data. The title gives the common sample coverage."}
+ggiNEXTmeta(PD_inc_ratio, order.q = 0, type = "1-S")
+```
 
-```{r information-signature, eval=FALSE}
-DataInfobeta3Dmeta(data, diversity="TD", datatype="abundance",
-                   PDtree=NULL, PDreftime=NULL, PDtype="meanPD",
-                   FDdistM=NULL, FDtype="AUC", FDtau=NULL)
+```{r example-5-plot-1-s-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(PD_inc_ratio, "1-S", "phylogenetic (AUC) Jaccard-type turnover")
 ```
 
-All **nine arguments** are described below, consistently with `iNEXT.beta3D` where applicable:
+This plot assesses turnover on a dissimilarity scale that accounts for the number of patches; the ratio of dissimilarities is not itself bounded by one.
 
-| Argument | Description |
-|:--|:--|
-| `data` | A data frame with Site and Treatment in the first two columns for abundance data (optional `Patch`), or Site, Treatment, Patch in the first three columns for incidence raw data (optional `Sampling_unit`), followed by species columns. |
-| `diversity` | Selection of the diversity type: `"TD"` for taxonomic diversity, `"PD"` for phylogenetic diversity, or `"FD"` for functional diversity. Default `"TD"`. |
-| `datatype` | Individual-based abundance data (`"abundance"`) or sampling-unit-based incidence data (`"incidence_raw"`), with detection recorded as 0 or 1. Default `"abundance"`. |
-| `PDtree` | Required for PD: a `phylo` tree spanning all observed species across the input data. Default `NULL`. |
-| `PDreftime` | For PD with `PDtype="meanPD"` only: fixed reference time; `NULL` (default) uses the root age of the tree spanning pooled observed species. |
-| `PDtype` | For PD: `"meanPD"` (effective number of equally divergent lineages) or `"AUC"` (integrated meanPD over reference times). Default **`"meanPD"`** for this function. |
-| `FDdistM` | Required for FD: a species pairwise distance matrix covering all observed species across the input data. Default `NULL`. |
-| `FDtype` | For FD: `"tau_value"` (specific functional-distinctiveness threshold) or `"AUC"` (integrated tau-profile from 0 to 1). Default `"AUC"`. |
-| `FDtau` | For FD with `FDtype="tau_value"`: threshold between 0 and 1. `NULL` (default) uses a mean pairwise distance derived from pooled input data (Rao's quadratic entropy). |
 
-**Output.** `DataInfo` includes reference sample size, observed richness, sample coverage and measure-dependent columns. `Summary_Coverage` provides `C_Min`, `C_25quantile`, `C_50quantile`, `C_75quantile`, and `C_Max` based on joint-assemblage `SC(2n)` or `SC(2T)`.
+The four forest plots characterize treatment effects on district-level phylogenetic diversity, mean patch-level phylogenetic diversity, phylogenetic differentiation among patches, and phylogenetic turnover, respectively. By examining the gamma, alpha, and beta components jointly, users can assess the relative contributions of patch-level phylogenetic diversity and among-patch phylogenetic differentiation to the overall treatment effect on gamma diversity.
 
-### Taxonomic diversity (TD): Spider and Hoverfly
+The interpretation of phylogenetic diversity is analogous to that of taxonomic diversity, except that the diversity measures incorporate evolutionary relationships among species. The AUC-based measure provides an overall assessment of phylogenetic diversity across plausible reference times.
 
-#### Spider (abundance)
 
-```{r info-spider-td-example, eval=FALSE}
-info_spider_td <- DataInfobeta3Dmeta(data=Spider, diversity="TD", datatype="abundance")
-info_spider_td$DataInfo
-info_spider_td$Summary_Coverage
-```
+### Example 6: Analyze the demo incidence data (Hoverfly) for functional diversity using the "Ratio" criterion
 
-```{r info-spider-td-output, echo=FALSE, cache=FALSE}
-info_spider_td <- DataInfobeta3Dmeta(data=Spider, diversity="TD", datatype="abundance")
-head(info_spider_td$DataInfo, 10)
-info_spider_td$Summary_Coverage
+With the demo data and default coverage rule, the common sample coverage is automatically determined by `level = NULL`, and the actual value is reported in the output. We use `set.seed(2026)` for reproducibility.
+
+As with TD and PD, iNEXT.meta computes coverage-standardized functional gamma, alpha, and beta diversity and four corresponding dissimilarity measures. A species pairwise distance matrix is required in addition to the abundance or incidence raw data. Here we use the hoverfly incidence data and `Hoverfly_distM` to assess ratios of functional diversity between Enhanced and Control across eight sites.
+
+Two functional diversity measures are available:
+
+1. **FD at a specified threshold of functional distinctiveness.** With `FDtype = "tau_value"`, any functional distance between a pair of species that exceeds $\tau$ is truncated to $\tau$. By default (`FDtau = NULL`), Tau is set to dmean, which represents the mean distance between any two individuals randomly selected from the pooled data across all sites and treatments. Users can also specify a Tau value between zero and one.
+2. **FD AUC over all plausible threshold values.** With `FDtype = "AUC"` (default), FD is considered as a function of $\tau$, and the area under the curve over the interval from zero to one is used as an overall integrated FD measure. `FDcut_number` specifies the number of equally spaced integration points (30 by default, minimum 10). This computation generally takes longer than evaluation at a single threshold.
+
+**Reference-sample information.** The functional diversity data summary includes the basic incidence statistics together with information on the functional distance matrix, including `dmin`, `dmean`, and `dmax`.
+
+
+```{r example-6-info, echo=TRUE, eval=TRUE}
+info_6 <- DataInfobeta3Dmeta(
+  data = Hoverfly, diversity = "FD", datatype = "incidence_raw", FDdistM = Hoverfly_distM, FDtype = "AUC")
+head(info_6$DataInfo)
+info_6$Summary_Coverage
 ```
+
 
-The `DataInfo` table lists the pooled assemblage (gamma reference) and joint assemblage (alpha reference) for each Site × Treatment. For abundance data, `n` is reference sample size; `S.obs` is observed species richness; `SC(n)` and `SC(2n)` estimate reference and doubled-sample coverage; `f1`–`f5` are the first five species-abundance frequency counts. The accompanying `Summary_Coverage` table reports `C_Min`, `C_25quantile`, `C_50quantile`, `C_75quantile` and `C_Max`, the five summaries of **joint-assemblage coverage at twice the reference sample size**, across site–treatment combinations. These numbers summarize coverage, not treatment-effect sizes.
+**Meta-analysis of standardized estimates.** Run the following code to estimate the treatment effects for all seven measures and diversity orders 0, 1, and 2. The returned object contains the common coverage (`SC`) and seven summary data frames. For illustration, the code displays the gamma diversity table at $q=0$, including the site-specific treatment estimates, ratios, standard errors, confidence limits, weights, and the pooled meta-analysis result.
 
-#### Hoverfly (incidence_raw)
+```{r example-6-fit-code, eval=FALSE, echo=TRUE}
+FD_inc_ratio <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "FD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95,
+  FDdistM = Hoverfly_distM, FDtype = "AUC", FDcut_number = 30)
+```
 
-```{r info-hoverfly-td-example, eval=FALSE}
-info_hoverfly_td <- DataInfobeta3Dmeta(data=Hoverfly, diversity="TD", datatype="incidence_raw")
-info_hoverfly_td$DataInfo
-info_hoverfly_td$Summary_Coverage
+```{r example-6-fit, eval=run_examples, include=FALSE, echo=FALSE}
+set.seed(2026)
+FD_inc_ratio <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "FD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95,
+  FDdistM = Hoverfly_distM, FDtype = "AUC", FDcut_number = 30)
 ```
 
-```{r info-hoverfly-td-output, echo=FALSE, cache=FALSE}
-info_hoverfly_td <- DataInfobeta3Dmeta(data=Hoverfly, diversity="TD", datatype="incidence_raw")
-head(info_hoverfly_td$DataInfo, 10)
-info_hoverfly_td$Summary_Coverage
+The common coverage and the selected summary table are displayed below.
+
+```{r example-6-fit-table, eval=run_examples, echo=TRUE}
+FD_inc_ratio$SC
+subset(FD_inc_ratio$Summary_Gamma, Order.q == 0)
 ```
 
- The `DataInfo` table lists the pooled assemblage (gamma reference) and joint assemblage (alpha reference) for each Site × Treatment. For incidence data, `T` is the number of sampling units and `U` is total incidence frequency; `SC(T)` and `SC(2T)` give reference and doubled-sampling-unit coverage; `Q1`–`Q5` are the first five species incidence-frequency counts. The accompanying `Summary_Coverage` table reports `C_Min`, `C_25quantile`, `C_50quantile`, `C_75quantile` and `C_Max`, the five summaries of **joint-assemblage coverage at twice the reference sample size**, across site–treatment combinations. These numbers summarize coverage, not treatment-effect sizes.
 
-### Phylogenetic diversity (PD AUC): Spider and Hoverfly
+To visualize the treatment ratios for district-level diversity at $q=0$, run:
 
-#### Spider (abundance)
+```{r example-6-plot-gamma-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(FD_inc_ratio, order.q = 0, type = "Gamma")
+```
 
-```{r info-spider-pd-example, eval=FALSE}
-info_spider_pd <- DataInfobeta3Dmeta(data=Spider, diversity="PD", datatype="abundance", PDtree=Spider_tree, PDtype="AUC")
-info_spider_pd$DataInfo
-info_spider_pd$Summary_Coverage
+```{r example-6-plot-gamma, eval=run_examples, echo=FALSE, fig.width=12, fig.height=6.3, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in functional (AUC) district-level diversity at q = 0 for hoverfly incidence data. The title gives the common sample coverage."}
+ggiNEXTmeta(FD_inc_ratio, order.q = 0, type = "Gamma")
 ```
 
-```{r info-spider-pd-output, echo=FALSE, cache=FALSE}
-info_spider_pd <- DataInfobeta3Dmeta(data=Spider, diversity="PD", datatype="abundance", PDtree=Spider_tree, PDtype="AUC")
-head(info_spider_pd$DataInfo, 10)
-info_spider_pd$Summary_Coverage
+```{r example-6-plot-gamma-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(FD_inc_ratio, "Gamma", "functional (AUC) district-level diversity")
 ```
 
-A phylogenetic reference-sample summary is returned for each Site × Treatment and for the pooled (gamma) and joint (alpha) assemblages. In abundance data, `n` denotes sample size; `S.obs` is the number of observed species; and `SC(n)` and `SC(2n)` are estimated coverage for the reference and doubled samples. For the AUC method, `Tmax` (when present) is the root-age endpoint over which the reference-time profile is integrated. Unlike `meanPD`, which uses a single reference time and can report branch-length summaries such as `PD.obs` and `Reftime`, AUC integrates across depths. `Summary_Coverage` lists `C_Min`, `C_25quantile`, `C_50quantile`, `C_75quantile`, and `C_Max`, computed from joint-assemblage doubled-sample coverage across site–treatment groups. These are coverage diagnostics, not treatment effects.
+This plot assesses whether the treatment changes the diversity of the district as a whole.
 
-#### Hoverfly (incidence_raw)
 
-```{r info-hoverfly-pd-example, eval=FALSE}
-info_hoverfly_pd <- DataInfobeta3Dmeta(data=Hoverfly, diversity="PD", datatype="incidence_raw", PDtree=Hoverfly_tree, PDtype="AUC")
-info_hoverfly_pd$DataInfo
-info_hoverfly_pd$Summary_Coverage
+To visualize the treatment ratios for mean patch-level diversity at $q=0$, run:
+
+```{r example-6-plot-alpha-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(FD_inc_ratio, order.q = 0, type = "Alpha")
+```
+
+```{r example-6-plot-alpha, eval=run_examples, echo=FALSE, fig.width=12, fig.height=6.3, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in functional (AUC) mean patch-level diversity at q = 0 for hoverfly incidence data. The title gives the common sample coverage."}
+ggiNEXTmeta(FD_inc_ratio, order.q = 0, type = "Alpha")
 ```
 
-```{r info-hoverfly-pd-output, echo=FALSE, cache=FALSE}
-info_hoverfly_pd <- DataInfobeta3Dmeta(data=Hoverfly, diversity="PD", datatype="incidence_raw", PDtree=Hoverfly_tree, PDtype="AUC")
-head(info_hoverfly_pd$DataInfo, 10)
-info_hoverfly_pd$Summary_Coverage
+```{r example-6-plot-alpha-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(FD_inc_ratio, "Alpha", "functional (AUC) mean patch-level diversity")
 ```
+
+This plot assesses the treatment effect on diversity within a typical patch.
 
-The incidence-based phylogenetic summary is organized by Site, Treatment and reference assemblage. The incidence reference sample is described by `T` (number of sampling units), `U` (total incidences), `S.obs` (observed species richness), and coverage at `T` and `2T`, where these columns are returned. Under `PDtype = "AUC"`, `Tmax` (if reported) denotes the maximum reference time, namely the root age. `Summary_Coverage` provides the five summary values for doubled reference coverage of the joint assemblages, which guide selection of a common coverage but do not themselves measure evolutionary differentiation.
 
-### Functional diversity (FD AUC): Spider and Hoverfly
+To visualize the treatment ratios for compositional differentiation among patches at $q=0$, run:
 
-#### Spider (abundance)
+```{r example-6-plot-beta-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(FD_inc_ratio, order.q = 0, type = "Beta")
+```
 
-```{r info-spider-fd-example, eval=FALSE}
-info_spider_fd <- DataInfobeta3Dmeta(data=Spider, diversity="FD", datatype="abundance", FDdistM=Spider_distM, FDtype="AUC")
-info_spider_fd$DataInfo
-info_spider_fd$Summary_Coverage
+```{r example-6-plot-beta, eval=run_examples, echo=FALSE, fig.width=12, fig.height=6.3, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in functional (AUC) among-patch differentiation at q = 0 for hoverfly incidence data. The title gives the common sample coverage."}
+ggiNEXTmeta(FD_inc_ratio, order.q = 0, type = "Beta")
 ```
 
-```{r info-spider-fd-output, echo=FALSE, cache=FALSE}
-info_spider_fd <- DataInfobeta3Dmeta(data=Spider, diversity="FD", datatype="abundance", FDdistM=Spider_distM, FDtype="AUC")
-head(info_spider_fd$DataInfo, 10)
-info_spider_fd$Summary_Coverage
+```{r example-6-plot-beta-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(FD_inc_ratio, "Beta", "functional (AUC) among-patch differentiation")
 ```
+
+This plot assesses the extent of compositional differentiation among patches; a larger beta value does not necessarily imply larger gamma diversity.
+
 
-The functional data summary reports reference-sample information for pooled (gamma) and joint (alpha) assemblages within each site and treatment. For abundance records, reference sample size (`n`), observed richness (`S.obs`) and coverage (`SC(n)`, `SC(2n)`) describe sampling completeness. When present, `dmin` is the smallest non-diagonal species distance, `dmax` is the largest species distance, and `dmean` summarizes mean pairwise functional distance. These summarize the input distance structure and should not be confused with the AUC diversity estimate. `Summary_Coverage` reports the minimum, quartiles, median and maximum of doubled-sample joint-assemblage coverage.
+To visualize the treatment ratios for Jaccard-type turnover, standardized for the number of patches at $q=0$, run:
 
-#### Hoverfly (incidence_raw)
+```{r example-6-plot-1-s-code, eval=FALSE, echo=TRUE}
+ggiNEXTmeta(FD_inc_ratio, order.q = 0, type = "1-S")
+```
+
+```{r example-6-plot-1-s, eval=run_examples, echo=FALSE, fig.width=12, fig.height=6.3, out.width="100%", fig.cap="Forest plot of ratios (Enhanced divided by Control) in functional (AUC) Jaccard-type turnover at q = 0 for hoverfly incidence data. The title gives the common sample coverage."}
+ggiNEXTmeta(FD_inc_ratio, order.q = 0, type = "1-S")
+```
 
-```{r info-hoverfly-fd-example, eval=FALSE}
-info_hoverfly_fd <- DataInfobeta3Dmeta(data=Hoverfly, diversity="FD", datatype="incidence_raw", FDdistM=Hoverfly_distM, FDtype="AUC")
-info_hoverfly_fd$DataInfo
-info_hoverfly_fd$Summary_Coverage
+```{r example-6-plot-1-s-interpretation, eval=run_examples, echo=FALSE, results="asis"}
+interpret_forest(FD_inc_ratio, "1-S", "functional (AUC) Jaccard-type turnover")
 ```
+
+This plot assesses turnover on a dissimilarity scale that accounts for the number of patches; the ratio of dissimilarities is not itself bounded by one.
 
-```{r info-hoverfly-fd-output, echo=FALSE, cache=FALSE}
-info_hoverfly_fd <- DataInfobeta3Dmeta(data=Hoverfly, diversity="FD", datatype="incidence_raw", FDdistM=Hoverfly_distM, FDtype="AUC")
-head(info_hoverfly_fd$DataInfo, 10)
-info_hoverfly_fd$Summary_Coverage
+
+The interpretation of functional diversity is analogous to that of taxonomic and phylogenetic diversity, except that the diversity measures are expressed in terms of effective numbers of virtual functional groups. By examining the gamma, alpha, and beta components jointly, users can assess whether the overall treatment effect on district-level functional diversity is associated with changes in mean patch-level functional diversity, functional differentiation among patches, or both.
+
+The functional dissimilarity measures provide complementary information on functional differentiation among patches. Changes in functional beta diversity or turnover need not follow the same direction as changes in functional gamma or alpha diversity. The AUC-based approach provides an overall assessment of functional diversity across plausible thresholds of functional distinctiveness.
+
+
+### Overall treatment effect ratios for hoverfly incidence data
+
+The following table summarizes the pooled ratios (Enhanced divided by Control) across the eight hoverfly sites for TD (Example 2), PD AUC (Example 5), and FD AUC (Example 6).
+
+```{r hoverfly-3d-table, eval=run_examples, echo=FALSE}
+knitr::kable(pooled_ratio_table(TD_inc_ratio, PD_inc_ratio, FD_inc_ratio, 8L),
+             caption = "Overall treatment effect ratios for hoverfly incidence data.")
 ```
+
+An asterisk (*) indicates a statistically significant effect at the 95% confidence level (the interval excludes 1). A bracketed site count indicates that fewer than eight sites contributed to the pooled result; NA indicates no valid pooled result.
+
+The two comparative tables are generated from the current analyses rather than transcribed from previously obtained numerical results. The site-level identity for the gamma ratio is exact, but the product of separate pooled alpha and beta ratios is not generally equal to the pooled gamma ratio because the weights and sets of eligible sites can differ. Therefore, comparisons of the three pooled components help describe the pattern of treatment effects, but are not an exact decomposition of the pooled gamma effect.
+
+## Notes on interpretation
+
+For ratio effects, the analysis uses log response ratios, while reported ratios and confidence limits are exponentiated. `SE` remains on the log scale. For differences, the original scale is used. The implemented variance approximation combines treatment-specific standard errors without an explicit covariance term. Only finite effects with finite positive estimated variances are included. Ratio analysis additionally requires positive estimates for both treatments. A dissimilarity of zero may prevent a finite ratio from being calculated. At least two valid sites are required for each measure and diversity order. 
+
+The worked examples above show a subset of the available plots; change `type` and `order.q` to explore the remaining results. The `SC` component is the common coverage target, not a treatment effect.
+
+## References
+
+
+Chao, A., Chiu, C.-H., Hu, K.-H., and Zelený, D. (2023a). Revisiting Alwyn H. Gentry’s forest transect data: a statistical sampling-model-based approach. Japanese Journal of Statistics and Data Science, 6, 861-884. https://doi.org/10.1007/s42081-023-00214-1
 
-Functional information is obtained using the Hoverfly incidence records and its species functional-distance matrix. The `DataInfo` rows identify each site, treatment and pooled/joint reference assemblage; distance summaries such as `dmin`, `dmean`, and `dmax`, when present, describe functional distances. The coverage fields should be interpreted using the actual returned data type: in this implementation incidence-based FD may fall back to an abundance representation if a Site × Treatment group has fewer than eight distinct patches. `Summary_Coverage` summarizes doubled-reference joint coverage, not the Enhanced/Control effect. The `FDtype = "AUC"` choice integrates over all thresholds rather than reporting FD at a single τ.
+Chao, A., Chiu, C.-H., Wu, S.-H., Huang, C. L. and Lin, Y.-C. (2019). Comparing two classes of alpha diversities and their corresponding beta and (dis)similarity measures, with an application to the Formosan sika deer (Cervus nippon taiouanus) reintroduction programme. Methods in Ecology and Evolution,10, 1286-1297. 
 
-## <span style="color:red;">NOTES ON INTERPRETATION AND REPRODUCIBILITY</span>
+Chao, A., Henderson, P. A., Chiu, C.-H., Moyes, F., Hu, K.-H., Dornelas, M. and Magurran, A. E. (2021). Measuring temporal change in alpha diversity: a framework integrating taxonomic, phylogenetic and functional diversity and the iNEXT.3D standardization. Methods in Ecology and Evolution, 12, 1926-1940.
 
-For response ratios, meta-analysis is performed on the log-ratio scale, while reported ratios and confidence limits are on the original ratio scale. Standard errors for ratio effects remain on the log-ratio scale. For differences, the original difference scale is used. The current variance calculation combines treatment-specific standard errors without explicitly accounting for covariance between treatments; suitability depends on study design. Only finite effects with finite positive estimated variances contribute to the pooled estimate.
+Chao, A., Lee, Y.-T., Lin, K.-L., and Chuang, P.-Y. (2026). iNEXT.meta Online: Combining iNEXT and Meta-Analysis. Software available from https://sites.google.com/view/chao-lab-website/software/inext-meta
 
-This vignette displays concise, non-evaluated example commands and runs the corresponding forest plots in separate hidden-code chunks. The analysis fitting chunks are still evaluated during knitting. `cache=TRUE` may accelerate ordinary re-knitting but is not guaranteed to persist across package builds. If a particular summary cannot be plotted (e.g., no valid site effects at that order), its section displays a diagnostic instead of silently omitting the measure. The file has not been executed in R in this environment; ensure that it builds successfully against the package version being released.
+Chao, A., Thorn, S., Chiu, C.-H., Moyes, F., Hu, K.-H., Chazdon, R. L., Wu, J., Magnago, L. F. S., Dornelas, M., Zelený, D., Colwell, R. K., and Magurran, A. E. (2023b). Rarefaction and extrapolation with beta diversity under a framework of Hill numbers: the iNEXT.beta3D standardization. Ecological Monographs e1588. https://doi.org/10.1002/ecm.1588
 
-## <span style="color:red;">REFERENCES</span>
+Massó Estaje, C., Rothacher, J., Vujić, A., Miličić, M., Chao, A., Mitesser, O., Müller, J., Claßen, A., & Steffan-Dewenter, I. (2026). Experimental enhancement of structural heterogeneity in forest landscapes promotes multidimensional hoverfly diversity. Journal of Applied Ecology, 63, e70252. 
 
-Chao, A., Thorn, S., Chiu, C.-H., Moyes, F., Hu, K.-H., Chazdon, R. L., Wu, J., Magnago, L. F. S., Dornelas, M., Zelený, D., Colwell, R. K., and Magurran, A. E. (2023). Rarefaction and extrapolation with beta diversity under a framework of Hill numbers: the iNEXT.beta3D standardization. *Ecological Monographs*, e1588. https://doi.org/10.1002/ecm.1588
+Stör, J.-L., Rothacher, J., Cadotte, M., Chao, A., Huszarik, M., Junginger, M., Köstler-Albert, L., Mitesser, O., Mori, A., Wild, C., and Müller, J. (2026). Temperate forest heterogeneity decreases local and landscape-scale spider diversity through habitat filtering despite increasing species turnover. Journal of Animal Ecology, 95, 1793-1806. 

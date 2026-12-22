@@ -5,12 +5,16 @@
   Phylogenetic tree for hoverfly incidence data
 }
 \description{
-  This dataset includes a phylogenetic tree for species listed in the
-  \code{Hoverfly} dataset.
+  A phylogenetic tree spanning all observed species in the
+  \code{\link{Hoverfly}} dataset, used for phylogenetic
+  diversity (PD) analysis.
 }
 \usage{data(Hoverfly_tree)}
 \format{
-  \code{Hoverfly_tree} is an object of class \code{phylo} containing the
-  phylogenetic relationships among hoverfly species.
+  \code{Hoverfly_tree} is an object of class \code{phylo}.
+  The tip labels correspond to the species names in the
+  \code{\link{Hoverfly}} dataset.
 }
+
+
 \keyword{datasets}

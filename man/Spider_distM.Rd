@@ -5,12 +5,16 @@
   Species pairwise distance matrix for spider abundance data
 }
 \description{
-  This dataset includes a species pairwise distance matrix for species listed
-  in the \code{Spider_abundance_data} dataset.
+  A species pairwise functional distance matrix for all
+  observed species in the \code{\link{Spider}} dataset,
+  used for functional diversity (FD) analysis.
 }
 \usage{data(Spider_distM)}
 \format{
-  \code{Spider_distM} is a symmetric species-by-species distance matrix.
-  Each element represents the functional distance between two species.
+  \code{Spider_distM} is a symmetric species-by-species
+  distance matrix. Each element represents the functional
+  distance between two species. The row and column names
+  correspond to the species names in the
+  \code{\link{Spider}} dataset.
 }
 \keyword{datasets}

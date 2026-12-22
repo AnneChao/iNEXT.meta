@@ -2,107 +2,113 @@
 % Please edit documentation in R/Mainfunction.R
 \name{ggiNEXTmeta}
 \alias{ggiNEXTmeta}
-\title{Forest plot for meta-analysis of standardized 3D diversity}
+\title{Forest plots for meta-analysis of standardized 3D diversity}
 \usage{
 ggiNEXTmeta(output, order.q, num_round = 3, range = NULL, type = NULL)
 }
 \arguments{
-\item{output}{The output of the \code{iNEXTbeta3Dmeta} function. The sample coverage used for standardization is automatically extracted from the output and displayed as a percentage in the forest plot title.}
+\item{output}{The output of the \code{iNEXTbeta3Dmeta()} function. The sample coverage used for standardization is automatically extracted from the output and displayed as a percentage in the forest plot title.}
 
 \item{order.q}{A numerical value specifying the diversity order to be displayed in the forest plot. The specified value must be available in the output of \code{iNEXTbeta3Dmeta()}.}
 
-\item{num_round}{A numerical value that the values show on the plot are rounded to the specified value of decimal places.}
+\item{num_round}{The number of decimal places used to display numerical values in the forest plot. Default is 3.}
 
-\item{range}{An optional numeric vector of length two specifying the lower and upper limits for clipping confidence intervals. For response-ratio plots, both values must be positive. Default is \code{NULL}.}
+\item{range}{An optional numeric vector of length two specifying the lower and upper limits for clipping confidence intervals. For response-ratio plots, both values must be positive. Default is \code{NULL}. If a confidence limit extends beyond the displayed axis range, an arrow indicates that the confidence interval extends beyond the plotting range.}
 
-\item{type}{A character string specifying the diversity or dissimilarity measure to be displayed: \code{"Gamma"}, \code{"Alpha"}, \code{"Beta"}, \code{"1-C"}, \code{"1-U"}, \code{"1-V"}, or \code{"1-S"}.}
+\item{type}{A character string specifying the diversity or dissimilarity measure to be displayed: \code{"Gamma"}, \code{"Alpha"}, \code{"Beta"}, \code{"1-C"}, \code{"1-U"}, \code{"1-V"}, or \code{"1-S"}. A measure must be explicitly specified.}
 }
 \value{
-A forest plot displaying the treatment effect for each study/site and the pooled meta-analysis estimate.
-Depending on the output from \code{iNEXTbeta3Dmeta}, the effect measure is displayed as either a difference or a response ratio.
+A forest plot displaying the estimated treatment effect size and confidence interval for each study/site, the corresponding statistical weights, and the overall (pooled) meta-analysis result. Depending on the effect size criterion selected in \code{iNEXTbeta3Dmeta()}, the effect measure is displayed as either a difference or a response ratio.
 }
 \description{
-\code{ggiNEXTmeta()} generates a forest plot for the meta-analysis results obtained from \code{iNEXTbeta3Dmeta()}. The function automatically identifies whether the effect measure is a difference or a response ratio. For differences, the null effect is zero and a linear scale is used. For response ratios, the null effect is one and a logarithmic scale is used.
+\code{ggiNEXTmeta()} visualizes the meta-analysis results using forest plots.
+}
+\details{
+For each site, the forest plot displays the estimated treatment effect size (represented by a solid square) and its confidence interval (represented by a horizontal line extending from the square). The corresponding numerical values are displayed on the right-hand side of the plot, along with the weight assigned to each site in the meta-analysis. The diamond at the bottom of the plot represents the overall (pooled) effect size estimated from the meta-analysis, with its center indicating the pooled estimate and its width representing the corresponding confidence interval. The numerical values of the pooled estimate and its confidence limits are also displayed on the right-hand side of the plot.
+
+The vertical reference line indicates no treatment effect and is located at 0 for Difference (linear scale) and 1 for Ratio (logarithmic scale). An overall treatment effect is statistically significant at the specified confidence level when the confidence interval [LCL, UCL] does not contain the reference value (i.e., the diamond lies entirely to the right or left of the reference line). A confidence interval lying entirely to the right of the reference value indicates that the selected diversity or dissimilarity measure is significantly higher in the first treatment than in the second treatment, whereas an interval lying entirely to the left of the reference value indicates the reverse. When a confidence interval contains the reference value, this does not necessarily imply the absence of a treatment effect. If either confidence limit extends beyond the displayed axis range, an arrow is displayed to indicate that the confidence interval extends beyond the plotting range.
 }
 \examples{
-## Taxonomic diversity for abundance data
-# See Examples 1 (ratio) and 2 (difference) in the iNEXT.meta vignette for details and forest plots.
-# Coverage-based standardized TD
-
+\donttest{
+## Example 1: Analyze the demo abundance data (Spider) for taxonomic diversity using the "Ratio" criterion
 data("Spider")
-TD_abu <- iNEXTbeta3Dmeta(data = Spider, diversity = "TD",
-                               order.q = c(0, 1, 2), datatype = "abundance", level = NULL,
-                               nboot = 10, treatment_order = c("Enhanced", "Control"), conf = 0.95)
-ggiNEXTmeta(TD_abu, order.q = 0, num_round = 3,
-            range = NULL, type = "Gamma")
+set.seed(2026)
+TD_abu_ratio <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
+ggiNEXTmeta(TD_abu_ratio, order.q = 0, type = "Gamma")
+ggiNEXTmeta(TD_abu_ratio, order.q = 0, type = "Alpha")
+ggiNEXTmeta(TD_abu_ratio, order.q = 0, type = "Beta")
+ggiNEXTmeta(TD_abu_ratio, order.q = 0, type = "1-S")
 
-\dontrun{
-## Phylogenetic diversity for abundance data
-# See Example 5 in the iNEXT.meta vignette for details and forest plots (PD AUC).
-# Coverage-based standardized PD
-
-data("Spider")
-data("Spider_tree")
-PD_abu <- iNEXTbeta3Dmeta(data = Spider, diversity = "PD",
-                               order.q = c(0, 1, 2), datatype = "abundance", level = NULL,
-                               nboot = 10, treatment_order = c("Enhanced", "Control"), conf = 0.95,
-                               PDtree = Spider_tree, PDtype = "AUC", PDcut_number = 30)
-ggiNEXTmeta(PD_abu, order.q = 0, num_round = 3,
-            range = NULL, type = "Gamma")
-
-
-## Functional diversity for abundance data
-# See Example 6 in the iNEXT.meta vignette for details and forest plots (FD AUC).
-# Coverage-based standardized FD
-
-data("Spider")
-data("Spider_distM")
-FD_abu <- iNEXTbeta3Dmeta(data = Spider, diversity = "FD",
-                               order.q = c(0, 1, 2), datatype = "abundance", level = NULL,
-                               nboot = 10, treatment_order = c("Enhanced", "Control"), conf = 0.95,
-                               FDdistM = Spider_distM, FDtype = "AUC", FDcut_number = 30)
-ggiNEXTmeta(FD_abu, order.q = 0, num_round = 3,
-            range = NULL, type = "Gamma")
-
-
-## Taxonomic diversity for incidence data
-# See Examples 3 (ratio) and 4 (difference) in the iNEXT.meta vignette for details and forest plots.
-# Coverage-based standardized TD
-
+## Example 2: Analyze the demo incidence data (Hoverfly) for taxonomic diversity using the "Ratio" criterion
 data("Hoverfly")
-TD_inc <- iNEXTbeta3Dmeta(data = Hoverfly, diversity = "TD",
-                               order.q = c(0, 1, 2), datatype = "incidence_raw", level = NULL,
-                               nboot = 10, treatment_order = c("Enhanced", "Control"), conf = 0.95)
-ggiNEXTmeta(TD_inc, order.q = 0, num_round = 3,
-            range = NULL, type = "Gamma")
+set.seed(2026)
+TD_inc_ratio <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
+ggiNEXTmeta(TD_inc_ratio, order.q = 0, type = "Gamma")
+ggiNEXTmeta(TD_inc_ratio, order.q = 0, type = "Alpha")
+ggiNEXTmeta(TD_inc_ratio, order.q = 0, type = "Beta")
+ggiNEXTmeta(TD_inc_ratio, order.q = 0, type = "1-S")
 
+## Example 3: Analyze the demo abundance data (Spider) for taxonomic diversity using the "Difference" criterion
+data("Spider")
+set.seed(2026)
+TD_abu_difference <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "difference", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
+ggiNEXTmeta(TD_abu_difference, order.q = 0, type = "Alpha")
 
-## Phylogenetic diversity for incidence data
-# See Example 5 in the iNEXT.meta vignette for a PD AUC analysis using Spider abundance data.
-# Coverage-based standardized PD
+## Example 4: Analyze the demo incidence data (Hoverfly) for taxonomic diversity using the "Difference" criterion
+data("Hoverfly")
+set.seed(2026)
+TD_inc_difference <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "difference", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
+ggiNEXTmeta(TD_inc_difference, order.q = 0, type = "Alpha")
 
+}
+\dontrun{
+
+## Example 5: Analyze the demo incidence data (Hoverfly) for phylogenetic diversity using the "Ratio" criterion
 data("Hoverfly")
 data("Hoverfly_tree")
-PD_inc <- iNEXTbeta3Dmeta(data = Hoverfly, diversity = "PD",
-                               order.q = c(0, 1, 2), datatype = "incidence_raw", level = NULL,
-                               nboot = 10, treatment_order = c("Enhanced", "Control"), conf = 0.95,
-                               PDtree = Hoverfly_tree, PDtype = "AUC", PDcut_number = 30)
-ggiNEXTmeta(PD_inc, order.q = 0, num_round = 3,
-            range = NULL, type = "Gamma")
+set.seed(2026)
+PD_inc_ratio <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "PD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95,
+  PDtree = Hoverfly_tree, PDtype = "AUC", PDcut_number = 30)
+ggiNEXTmeta(PD_inc_ratio, order.q = 0, type = "Gamma")
+ggiNEXTmeta(PD_inc_ratio, order.q = 0, type = "Alpha")
+ggiNEXTmeta(PD_inc_ratio, order.q = 0, type = "Beta")
+ggiNEXTmeta(PD_inc_ratio, order.q = 0, type = "1-S")
 
-
-## Functional diversity for incidence data
-# See Example 6 in the iNEXT.meta vignette for an FD AUC analysis using Spider abundance data.
-# Coverage-based standardized FD
-
+## Example 6: Analyze the demo incidence data (Hoverfly) for functional diversity using the "Ratio" criterion
 data("Hoverfly")
 data("Hoverfly_distM")
-FD_inc <- iNEXTbeta3Dmeta(data = Hoverfly, diversity = "FD",
-                               order.q = c(0, 1, 2), datatype = "incidence_raw", level = NULL,
-                               nboot = 10, treatment_order = c("Enhanced", "Control"), conf = 0.95,
-                               FDdistM = Hoverfly_distM, FDtype = "AUC", FDcut_number = 30)
-ggiNEXTmeta(FD_inc, order.q = 0, num_round = 3,
-            range = NULL, type = "Gamma")
+set.seed(2026)
+FD_inc_ratio <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "FD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95,
+  FDdistM = Hoverfly_distM, FDtype = "AUC", FDcut_number = 30)
+ggiNEXTmeta(FD_inc_ratio, order.q = 0, type = "Gamma")
+ggiNEXTmeta(FD_inc_ratio, order.q = 0, type = "Alpha")
+ggiNEXTmeta(FD_inc_ratio, order.q = 0, type = "Beta")
+ggiNEXTmeta(FD_inc_ratio, order.q = 0, type = "1-S")
+
 
 }
 }

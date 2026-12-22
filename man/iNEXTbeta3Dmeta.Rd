@@ -6,13 +6,13 @@
 \usage{
 iNEXTbeta3Dmeta(
   data,
+  treatment_order,
   diversity = "TD",
-  order.q = 0,
+  order.q = c(0, 1, 2),
   effect = "ratio",
-  datatype = "incidence_raw",
+  datatype = "abundance",
   level = NULL,
   nboot = 10,
-  treatment_order,
   conf = 0.95,
   PDtree = NULL,
   PDreftime = NULL,
@@ -25,132 +25,188 @@ iNEXTbeta3Dmeta(
 )
 }
 \arguments{
-\item{data}{For \code{datatype = "abundance"}, a data.frame with site and treatment as the first two columns, optionally followed by a \code{Patch} column, and then species abundance columns. Each row represents an assemblage. For \code{datatype = "incidence_raw"}, a data.frame with site,
-treatment, and patch as the first three columns, optionally followed by a \code{Sampling_unit} column, and then species incidence columns (0 or 1). Each row represents a sampling unit within a patch.
-For incidence data, patches with no observed species are removed before diversity estimation; an error is raised if any site-treatment group is lost.}
+\item{data}{A data frame containing species abundance or incidence data from multiple studies/sites under two treatment conditions. The software automatically organizes the data into the corresponding groups and performs analyses based on the site, treatment, and patch identifiers.\cr
+For \code{datatype = "abundance"}, each row represents an assemblage (patch). The standard input format has the first three columns identifying the study/site (\code{Site}), treatment condition (\code{Treatment}), and patch ID (\code{Patch}). The remaining columns contain observed species abundances, with each column header representing a species name or unique species identification code and 0 indicating that the species was not observed in a given patch. In the R interface, the \code{Patch} column may be omitted for abundance data because each row already represents a separate patch.\cr
+For \code{datatype = "incidence_raw"}, each row represents a sampling unit within a patch. The standard input format has the first four columns identifying the study/site (\code{Site}), treatment condition (\code{Treatment}), patch ID (\code{Patch}), and sampling unit ID (\code{Sampling_unit}). The remaining columns contain species detection/non-detection records (1 = detection; 0 = non-detection). In the R interface, the \code{Sampling_unit} column may be omitted because each row already represents a separate sampling unit; the \code{Patch} column is required for incidence raw data.\cr
+For incidence raw data, all-zero patches are retained. Within each site-treatment combination, all patches must have the same sampling-unit IDs (or the same number of sampling units in corresponding row order if IDs are omitted). Every site-treatment combination (for both data types) must contain at least two patches and at least one observation. Globally unobserved species are removed.}
+
+\item{treatment_order}{A character vector of length two specifying the order of the treatment labels (e.g., \code{c("Enhanced", "Control")}). The treatment effect is quantified as the ratio (first treatment divided by the second) or the difference (first treatment minus the second) between the corresponding standardized diversity or dissimilarity estimates.}
 
 \item{diversity}{Selection of the diversity type: \code{diversity = "TD"} for taxonomic diversity, \code{diversity = "PD"} for phylogenetic diversity, and \code{diversity = "FD"} for functional diversity.}
 
-\item{order.q}{A numerical value or vector specifying the diversity order. Default is \code{order.q = 0}.}
+\item{order.q}{A numerical value or vector specifying non-negative diversity orders. Default is \code{order.q = c(0, 1, 2)}.}
 
-\item{effect}{Effect measure used to compare the two treatments. \code{effect = "difference"} calculates the diversity estimate of the first treatment minus that of the second treatment. \code{effect = "ratio"} calculates the diversity estimate of the first treatment divided by that of the second treatment. For response ratios, meta-analysis is performed on the log-ratio scale, and the pooled estimate and confidence interval are back-transformed to the original ratio scale. Default is \code{effect = "ratio"}.}
+\item{effect}{Effect size criterion: \code{effect = "ratio"} (the log response ratio is used in the meta-analysis) or \code{effect = "difference"} (the raw difference between treatments is used in the meta-analysis). The treatment effect is quantified as the ratio (first treatment divided by the second) or the difference (first treatment minus the second) between the corresponding standardized diversity or dissimilarity estimates. For ratios, site-specific and pooled estimates and confidence limits are back-transformed to the original ratio scale by exponentiation. Default is \code{effect = "ratio"}.}
 
-\item{datatype}{Type of input data: individual-based abundance data (\code{datatype = "abundance"}) or sampling-unit-based incidence data (\code{datatype = "incidence_raw"}). For incidence raw data, species incidence is recorded as 0 (non-detection) or 1 (detection).}
+\item{datatype}{Type of input data: individual-based abundance data (\code{datatype = "abundance"}) or sampling-unit-based incidence data (\code{datatype = "incidence_raw"}). For each assemblage, abundance data consist of observed species abundances in an empirical sample of individuals (the reference sample). For incidence raw data, the reference sample consists of species detection/non-detection records across multiple sampling units within each patch. Default is \code{datatype = "abundance"}.}
 
-\item{level}{A single numeric value specifying the target sample coverage level used to compute standardized diversity and dissimilarity estimates. The specified coverage level must be between 0 and 1. If \code{level = NULL}, the smallest value greater than 0.5 among the five alpha-coverage summary statistics returned by \code{DataInfobeta3Dmeta()} is used; if all five are at most 0.5, their maximum is used. A user-specified level at most 0.5 is replaced by the default level.}
+\item{level}{A numerical value strictly between 0 and 1 specifying the common sample coverage level at which diversity and dissimilarity measures are standardized. By default (\code{level = NULL}), the software automatically determines the minimum sample coverage attained by extrapolating each reference sample to twice its original sample size (denoted by Cmin). However, if Cmin is below 0.50, the default coverage level is automatically set to the 25th percentile of these coverage values. If the 25th percentile is still below 0.50, the dataset is not recommended for analysis using iNEXT.meta. Sufficient data are required to obtain reliable estimates and meaningful comparisons.}
 
-\item{nboot}{An integer of at least 2 specifying the number of bootstrap replications used to assess sampling uncertainty. Unlike \code{iNEXTbeta3D()}, which allows \code{nboot = 0}, this function requires at least two replications to obtain variance estimates for meta-analysis. Default is \code{nboot = 10}. For more accurate uncertainty estimates, a larger number of replications (e.g., 100 or 200) is recommended.}
-
-\item{treatment_order}{A character vector specifying the order of the two treatments. For \code{effect = "difference"}, the effect size is the first
-treatment minus the second treatment. For \code{effect = "ratio"}, the effect size is the first treatment divided by the second treatment.}
+\item{nboot}{An integer of at least 3 specifying the number of bootstrap replications used to estimate treatment-specific standard errors and construct confidence intervals for the meta-analysis. Default is \code{nboot = 10}. We recommend starting with the default setting (10 replications) to verify that the data are correctly formatted and to examine preliminary results before increasing the number of bootstrap replications (e.g., to 50 or 100) for final analyses intended for publication. AUC computations can be particularly time-consuming. Because bootstrap resampling involves random sampling, repeated runs using the same dataset and settings may yield slightly different standard error estimates and confidence intervals.}
 
 \item{conf}{A positive number smaller than 1 specifying the confidence level. Default is 0.95.}
 
-\item{PDtree}{Required when \code{diversity = "PD"}. A phylogenetic tree (an R \code{phylo} object) spanning all observed species across the input data. The tree can be imported from a file in Newick format.}
+\item{PDtree}{Required when \code{diversity = "PD"}. An ultrametric phylogenetic tree (an R \code{phylo} object) spanning all observed species across the datasets is required in addition to species abundance or incidence data. The tree can be imported from a file in Newick format. Species names in the phylogenetic tree must exactly match those in the corresponding species abundance or incidence data.}
 
-\item{PDreftime}{Argument only for \code{diversity = "PD"} and \code{PDtype = "meanPD"}. A numerical value specifying a fixed reference time for phylogenetic diversity. Default is \code{PDreftime = NULL}, in which case the root age of the phylogenetic tree spanning the pooled observed species is used.}
+\item{PDreftime}{Argument only for \code{diversity = "PD"} and \code{PDtype = "meanPD"}. A positive numerical value specifying the reference time for phylogenetic diversity. By default (\code{PDreftime = NULL}), the reference time is set to the depth of the phylogenetic tree (i.e., the age of the root).}
 
-\item{PDtype}{Argument only for \code{diversity = "PD"}. Specifies the phylogenetic diversity measure: \code{PDtype = "meanPD"} for the effective number of equally divergent lineages at a specified reference time, or \code{PDtype = "AUC"} for an overall measure obtained by integrating and averaging mean phylogenetic diversity over all reference times from zero to the root age of the phylogenetic tree. Default is \code{PDtype = "AUC"}.}
+\item{PDtype}{Argument only for \code{diversity = "PD"}. Specifies the phylogenetic diversity measure: \code{PDtype = "meanPD"} for the effective number of lineages with a lineage length equal to the specified reference time, or \code{PDtype = "AUC"} for an overall measure obtained by integrating and averaging mean phylogenetic diversity over all plausible reference times, ranging from zero to the root age of the phylogenetic tree. Default is \code{PDtype = "AUC"}.}
 
-\item{PDcut_number}{Argument only for \code{diversity = "PD"} and \code{PDtype = "AUC"}. An integer specifying the number of equally spaced integration points used to compute the AUC over the interval from zero to the root age of the phylogenetic tree. Default is \code{PDcut_number = 30}, and the minimum is 3.}
+\item{PDcut_number}{Argument only for \code{diversity = "PD"} and \code{PDtype = "AUC"}. An integer specifying the number of equally spaced integration points used to compute the AUC over the interval from zero to the root age of the phylogenetic tree. Default is \code{PDcut_number = 30}, and the minimum is 10.}
 
-\item{FDdistM}{Required when \code{diversity = "FD"}. A species pairwise distance matrix covering all species observed across the input data.}
+\item{FDdistM}{Required when \code{diversity = "FD"}. A species pairwise distance matrix computed from species traits or other characteristics is required in addition to species abundance or incidence data. The matrix must cover all observed species, and its row and column names must match the observed species column names in the data. Distances must be symmetric, finite, between 0 and 1, with a zero diagonal.}
 
-\item{FDtype}{Argument only for \code{diversity = "FD"}. Specifies the functional diversity measure: \code{FDtype = "tau_value"} for FD at a specified threshold of functional distinctiveness, or \code{FDtype = "AUC"} for an overall FD measure obtained by integrating the tau-profile over threshold values from 0 to 1. Default is \code{FDtype = "AUC"}.}
+\item{FDtype}{Argument only for \code{diversity = "FD"}. Specifies the functional diversity measure: \code{FDtype = "tau_value"} for FD at a specified threshold of functional distinctiveness (distances exceeding the threshold are truncated to that threshold), or \code{FDtype = "AUC"} for an overall FD measure obtained by integrating the FD curve over all plausible values of tau, ranging from 0 to 1. Default is \code{FDtype = "AUC"}.}
 
-\item{FDtau}{Argument only for \code{diversity = "FD"} and \code{FDtype = "tau_value"}. A numeric value between 0 and 1 specifying the threshold of functional distinctiveness used to compute FD. If \code{FDtau = NULL} (default), the underlying \code{iNEXTbeta3D()} function computes the mean pairwise functional distance between two individuals randomly selected from the pooled data within each treatment (i.e., Rao\'s quadratic entropy). To compare treatments at a common threshold, specify \code{FDtau} explicitly.}
+\item{FDtau}{Argument only for \code{diversity = "FD"} and \code{FDtype = "tau_value"}. A numerical value between 0 and 1 specifying the threshold of functional distinctiveness. Any functional distance between a pair of species that exceeds Tau is truncated to Tau. By default (\code{FDtau = NULL}), Tau is set to dmean, which represents the mean distance between any two individuals randomly selected from the pooled data across all sites and treatments.}
 
-\item{FDcut_number}{Argument only for \code{diversity = "FD"} and \code{FDtype = "AUC"}. An integer specifying the number of equally spaced integration points used to compute the AUC over the interval from 0 to 1. Default is \code{FDcut_number = 30}, and the minimum is 3.}
+\item{FDcut_number}{Argument only for \code{diversity = "FD"} and \code{FDtype = "AUC"}. An integer specifying the number of equally spaced integration points used to compute the AUC over the interval from 0 to 1. Default is \code{FDcut_number = 30}, and the minimum is 10.}
 }
 \value{
-\code{iNEXTbeta3Dmeta()} returns a list containing seven summary data frames for gamma, alpha, and beta diversity and four dissimilarity measures (\code{1-C}, \code{1-U}, \code{1-V}, and \code{1-S}), together with the target standardized sample coverage (\code{SC}).
-Each summary data frame contains site-specific treatment effects and a pooled fixed-effect meta-analysis estimate. The output columns are described below:
+\code{iNEXTbeta3Dmeta()} returns a list containing seven summary data frames for gamma, alpha, and beta diversity and four dissimilarity measures (\code{1-C}, \code{1-U}, \code{1-V}, and \code{1-S}), together with the target standardized sample coverage (\code{SC}). The summary components are named \code{Summary_Gamma}, \code{Summary_Alpha}, \code{Summary_Beta}, \code{Summary_1-C}, \code{Summary_1-U}, \code{Summary_1-V}, and \code{Summary_1-S}.
+Each summary data frame displays site-level estimates standardized to the specified sample coverage level through interpolation or extrapolation, together with the corresponding meta-analysis results. The output columns are described below:
 \describe{
-  \item{Site}{The name of the study/site. The row labeled \code{Meta-analysis} contains the pooled estimate.}
-  \item{Ratio / Difference}{The estimated treatment effect. For \code{effect = "ratio"}, the estimate is the ratio of the first treatment to the second treatment; for \code{effect = "difference"}, it is the first treatment minus the second treatment.}
-  \item{SE}{The standard error of the estimated treatment effect on the analysis scale (log-ratio for response ratios and original scale for differences).}
-  \item{LCL, UCL}{The lower and upper confidence limits at the specified confidence level. For response ratios, limits are back-transformed to the original ratio scale.}
+  \item{Site}{The individual study sites (e.g., B04, B05). The final row, labeled \code{Meta-analysis}, displays the overall (pooled) meta-analysis result.}
+  \item{Ratio / Difference}{The estimated treatment effect size, expressed as either the ratio or the difference between the standardized estimates for the two treatments, depending on the selected effect size criterion.}
+  \item{SE}{The standard error of the estimated difference when Difference is selected, or the standard error of the estimated ratio on the logarithmic scale when Ratio is selected.}
+  \item{LCL, UCL}{The lower and upper confidence limits, calculated using a normal approximation based on bootstrap estimates of treatment-specific standard errors. For Difference, confidence intervals are constructed on the difference scale. For Ratio, confidence intervals are constructed on the log-ratio scale and then back-transformed to the original ratio scale by exponentiation. The default confidence level is 0.95.}
   \item{Order.q}{The diversity order q.}
   \item{Diversity}{The diversity type: \code{"TD"}, \code{"meanPD"}, \code{"PD_AUC"}, \code{"FD_tau"}, or \code{"FD_AUC"}, as applicable.}
-  \item{Treatment columns}{The standardized diversity or dissimilarity estimates for the two treatments. Column names follow \code{treatment_order}; pooled meta-analysis values are not provided for these columns.}
-  \item{Weight}{The percentage inverse-variance weight assigned to each site in the fixed-effect meta-analysis.}
+  \item{Treatment columns}{The estimated diversity or dissimilarity measures for the two respective treatments (e.g., Enhanced and Control), standardized to the specified common level of sample coverage. Column names follow \code{treatment_order}; pooled meta-analysis values are not provided for these columns.}
+  \item{Weight}{The statistical weight (expressed as a percentage) assigned to each site in the meta-analysis. The overall meta-analysis row has a weight of 100\%.}
+  \item{Effect}{The effect measure used to compare the two treatments, either \code{"Ratio"} or \code{"Difference"}.}
 }
-The \code{SC} component is a numeric value representing the target standardized sample coverage.
+The \code{SC} component is a numeric value representing the target standardized sample coverage. Site-specific effects with non-finite effect estimates or non-positive or non-finite estimated variances are excluded from the meta-analysis. Ratio analysis additionally requires positive treatment estimates. At least two valid sites are required for a pooled result for each measure and diversity order.
 }
 \description{
-\code{iNEXTbeta3Dmeta()} performs a meta-analysis of treatment effects on coverage-standardized taxonomic, phylogenetic, or functional gamma, alpha, and beta diversity, as well as four dissimilarity indices, across multiple studies/sites. Treatment effects are quantified using either differences or response ratios and combined across studies/sites using a fixed-effect meta-analysis model.
+\code{iNEXTbeta3Dmeta()} provides a meta-analysis framework for assessing treatment effects based on biodiversity data from treatment and control groups across multiple sites. The package encompasses three dimensions (3D) of biodiversity: taxonomic diversity (TD), phylogenetic diversity (PD), and functional diversity (FD).
+}
+\details{
+For each of the three dimensions, the multiplicative decomposition of diversity (beta = gamma/alpha) is adopted for any non-negative diversity order q. The resulting 3D beta diversity is expressed in units of effective number of assemblages and quantifies the extent of among-assemblage differentiation, reflecting differences in the composition and abundances of species, lineages, or functional groups across assemblages. The theoretical development of the alpha, beta, and gamma components under this framework is detailed in Chao et al. (2023b), and a concise review is provided in Chao et al. (2023a).
+
+The treatment effect can be quantified as either the difference or the ratio of standardized diversities or dissimilarity estimates between the treatment and control districts. When treatment effects are quantified as the ratio of standardized estimates, users can further assess the relative contributions of the alpha and beta components to the corresponding treatment effect on gamma diversity.
+
+The function integrates coverage-standardized diversity estimation and meta-analysis for the three diversity components (alpha, beta, and gamma) and four classes of dissimilarity indices (\code{1-S}, \code{1-C}, \code{1-U}, \code{1-V}), thereby enabling meaningful assessments of treatment effects across studies or sites with varying levels of sample completeness.
+
+Because iNEXT.meta adopts the multiplicative diversity decomposition (gamma = alpha \eqn{\times} beta), the site-level treatment effect ratio for gamma diversity equals the product of the corresponding treatment ratios for alpha and beta diversity, i.e., \eqn{Ratio_{\gamma} = Ratio_{\alpha} \times Ratio_{\beta}} within each individual site. However, the pooled gamma ratio obtained from the meta-analysis may differ from the exact product of the pooled alpha and beta ratios because the weights assigned to individual sites generally differ among the three diversity components. Comparing the pooled treatment effect ratios across the gamma, alpha, and beta forest plots allows users to assess the relative contributions of patch-level diversity (alpha) and among-patch differentiation (beta) to the overall landscape-level treatment effect (gamma).
 }
 \examples{
-
-## Taxonomic diversity for abundance data
-# See Examples 1 (ratio) and 2 (difference) in the iNEXT.meta vignette for details and forest plots.
-# Coverage-based standardized TD
-
+\donttest{
+## Example 1: Analyze the demo abundance data (Spider) for taxonomic diversity using the "Ratio" criterion
 data("Spider")
-TD_abu <- iNEXTbeta3Dmeta(data = Spider, diversity = "TD",
-                               order.q = c(0, 1, 2), datatype = "abundance", level = NULL,
-                               nboot = 10, treatment_order = c("Enhanced", "Control"), conf = 0.95)
+set.seed(2026)
+TD_abu_ratio <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
+TD_abu_ratio$SC  
+subset(TD_abu_ratio$Summary_Gamma, Order.q == 0)
 
-TD_abu
+## Example 2: Analyze the demo incidence data (Hoverfly) for taxonomic diversity using the "Ratio" criterion
+data("Hoverfly")
+set.seed(2026)
+TD_inc_ratio <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
+TD_inc_ratio$SC  
+subset(TD_inc_ratio$Summary_Gamma, Order.q == 0)
 
+## Example 3: Analyze the demo abundance data (Spider) for taxonomic diversity using the "Difference" criterion
+data("Spider")
+set.seed(2026)
+TD_abu_difference <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "difference", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
+TD_abu_difference$SC  
+subset(TD_abu_difference$Summary_Alpha, Order.q == 0)
+
+## Example 4: Analyze the demo incidence data (Hoverfly) for taxonomic diversity using the "Difference" criterion
+data("Hoverfly")
+set.seed(2026)
+TD_inc_difference <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "TD", order.q = c(0, 1, 2),
+  effect = "difference", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95)
+TD_inc_difference$SC  
+subset(TD_inc_difference$Summary_Alpha, Order.q == 0)
+
+}
 \dontrun{
-## Phylogenetic diversity for abundance data
-# See Example 5 in the iNEXT.meta vignette for details and forest plots (PD AUC).
-# Coverage-based standardized PD
 
+## Example 5: Analyze the demo incidence data (Hoverfly) for phylogenetic diversity using the "Ratio" criterion
+data("Hoverfly")
+data("Hoverfly_tree")
+set.seed(2026)
+PD_inc_ratio <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "PD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95,
+  PDtree = Hoverfly_tree, PDtype = "AUC", PDcut_number = 30)
+PD_inc_ratio$SC  
+subset(PD_inc_ratio$Summary_Gamma, Order.q == 0)
+
+## Example 6: Analyze the demo incidence data (Hoverfly) for functional diversity using the "Ratio" criterion
+data("Hoverfly")
+data("Hoverfly_distM")
+set.seed(2026)
+FD_inc_ratio <- iNEXTbeta3Dmeta(
+  data = Hoverfly, diversity = "FD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "incidence_raw", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95,
+  FDdistM = Hoverfly_distM, FDtype = "AUC", FDcut_number = 30)
+FD_inc_ratio$SC  
+subset(FD_inc_ratio$Summary_Gamma, Order.q == 0)
+
+## Overall pooled treatment effect ratios for Spider
 data("Spider")
 data("Spider_tree")
-PD_abu <- iNEXTbeta3Dmeta(data = Spider, diversity = "PD",
-                               order.q = c(0, 1, 2), datatype = "abundance", level = NULL,
-                               nboot = 10, treatment_order = c("Enhanced", "Control"), conf = 0.95,
-                               PDtree = Spider_tree, PDtype = "AUC", PDcut_number = 30)
-PD_abu
+set.seed(2026)
+PD_abu_ratio <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "PD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95,
+  PDtree = Spider_tree, PDtype = "AUC", PDcut_number = 30)
+PD_abu_ratio$SC  
+subset(PD_abu_ratio$Summary_Gamma, Order.q == 0)
 
-## Functional diversity for abundance data
-# See Example 6 in the iNEXT.meta vignette for details and forest plots (FD AUC).
-# Coverage-based standardized FD
 
 data("Spider")
 data("Spider_distM")
-FD_abu <- iNEXTbeta3Dmeta(data = Spider, diversity = "FD",
-                               order.q = c(0, 1, 2), datatype = "abundance", level = NULL,
-                               nboot = 10, treatment_order = c("Enhanced", "Control"), conf = 0.95,
-                               FDdistM = Spider_distM, FDtype = "AUC", FDcut_number = 30)
-FD_abu
+set.seed(2026)
+FD_abu_ratio <- iNEXTbeta3Dmeta(
+  data = Spider, diversity = "FD", order.q = c(0, 1, 2),
+  effect = "ratio", datatype = "abundance", level = NULL,
+  nboot = 10, treatment_order = c("Enhanced", "Control"),
+  conf = 0.95,
+  FDdistM = Spider_distM, FDtype = "AUC", FDcut_number = 30)
+FD_abu_ratio$SC  
+subset(FD_abu_ratio$Summary_Gamma, Order.q == 0)
+
+## Overall pooled ratios across TD, PD and FD for all three orders
+pooled_ratios <- function(fit) {
+  do.call(rbind, lapply(c("Gamma", "Alpha", "Beta", "1-S"), function(type) {
+    tab <- fit[[paste0("Summary_", type)]]
+    if (is.null(tab) || !nrow(tab)) return(NULL)
+    tab <- tab[tab$Site == "Meta-analysis", , drop = FALSE]
+    if (!nrow(tab)) return(NULL)
+    data.frame(Measure = type, Order.q = tab$Order.q,
+               Ratio = tab$Ratio, LCL = tab$LCL, UCL = tab$UCL,
+               Significant = tab$LCL > 1 | tab$UCL < 1)
+  }))
 }
-## Taxonomic diversity for incidence data
-# See Examples 3 (ratio) and 4 (difference) in the iNEXT.meta vignette for details and forest plots.
-# Coverage-based standardized TD
+lapply(list(TD = TD_abu_ratio, PD_AUC = PD_abu_ratio,
+            FD_AUC = FD_abu_ratio), pooled_ratios)
+lapply(list(TD = TD_inc_ratio, PD_AUC = PD_inc_ratio,
+            FD_AUC = FD_inc_ratio), pooled_ratios)
 
-data("Hoverfly")
-TD_inc <- iNEXTbeta3Dmeta(data = Hoverfly, diversity = "TD",
-                               order.q = c(0, 1, 2), datatype = "incidence_raw", level = NULL,
-                               nboot = 10, treatment_order = c("Enhanced", "Control"), conf = 0.95)
-TD_inc
-
-\dontrun{
-## Phylogenetic diversity for incidence data
-# See Example 5 in the iNEXT.meta vignette for a PD AUC analysis using Spider abundance data.
-# Coverage-based standardized PD
-
-data("Hoverfly")
-data("Hoverfly_tree")
-PD_inc <- iNEXTbeta3Dmeta(data = Hoverfly, diversity = "PD",
-                               order.q = c(0, 1, 2), datatype = "incidence_raw", level = NULL,
-                               nboot = 10, treatment_order = c("Enhanced", "Control"), conf = 0.95,
-                               PDtree = Hoverfly_tree, PDtype = "AUC", PDcut_number = 30)
-PD_inc
-
-## Functional diversity for incidence data
-# See Example 6 in the iNEXT.meta vignette for an FD AUC analysis using Spider abundance data.
-# Coverage-based standardized FD
-
-data("Hoverfly")
-data("Hoverfly_distM")
-FD_inc <- iNEXTbeta3Dmeta(data = Hoverfly, diversity = "FD",
-                               order.q = c(0, 1, 2), datatype = "incidence_raw", level = NULL,
-                               nboot = 10, treatment_order = c("Enhanced", "Control"), conf = 0.95,
-                               FDdistM = Hoverfly_distM, FDtype = "AUC", FDcut_number = 30)
-FD_inc
 }
 }

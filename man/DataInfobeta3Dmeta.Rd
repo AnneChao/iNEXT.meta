@@ -2,8 +2,7 @@
 % Please edit documentation in R/Mainfunction.R
 \name{DataInfobeta3Dmeta}
 \alias{DataInfobeta3Dmeta}
-\title{Data information and alpha-coverage summary for reference samples
-\code{DataInfobeta3Dmeta()} provides basic data information for each study/site and treatment combination, including the pooled assemblage (gamma reference sample) and the joint assemblage (alpha reference sample). The function also summarizes the estimated sample coverage of the alpha reference samples at twice the reference sample size across all study/site and treatment combinations.}
+\title{Data information for reference samples}
 \usage{
 DataInfobeta3Dmeta(
   data,
@@ -18,180 +17,107 @@ DataInfobeta3Dmeta(
 )
 }
 \arguments{
-\item{data}{For \code{datatype = "abundance"}, a data.frame with site and treatment as the first two columns, optionally followed by a \code{Patch} column, and then species abundance columns. Each row represents an assemblage. For \code{datatype = "incidence_raw"}, a data.frame with site,
-treatment, and patch as the first three columns, optionally followed by a \code{Sampling_unit} column, and then species incidence columns (0 or 1). Each row represents a sampling unit within a patch.
-For incidence data, patches with no observed species are removed before diversity estimation; an error is raised if any site-treatment group is lost.}
+\item{data}{A data frame containing species abundance or incidence data from multiple studies/sites under two treatment conditions. The software automatically organizes the data into the corresponding groups and performs analyses based on the site, treatment, and patch identifiers.\cr
+For \code{datatype = "abundance"}, each row represents an assemblage (patch). The standard input format has the first three columns identifying the study/site (\code{Site}), treatment condition (\code{Treatment}), and patch ID (\code{Patch}). The remaining columns contain observed species abundances, with each column header representing a species name or unique species identification code and 0 indicating that the species was not observed in a given patch. In the R interface, the \code{Patch} column may be omitted for abundance data because each row already represents a separate patch.\cr
+For \code{datatype = "incidence_raw"}, each row represents a sampling unit within a patch. The standard input format has the first four columns identifying the study/site (\code{Site}), treatment condition (\code{Treatment}), patch ID (\code{Patch}), and sampling unit ID (\code{Sampling_unit}). The remaining columns contain species detection/non-detection records (1 = detection; 0 = non-detection). In the R interface, the \code{Sampling_unit} column may be omitted because each row already represents a separate sampling unit; the \code{Patch} column is required for incidence raw data.\cr
+For incidence raw data, all-zero patches are retained. Within each site-treatment combination, all patches must have the same sampling-unit IDs (or the same number of sampling units in corresponding row order if IDs are omitted). Every site-treatment combination (for both data types) must contain at least two patches and at least one observation. Globally unobserved species are removed.}
 
 \item{diversity}{Selection of the diversity type: \code{diversity = "TD"} for taxonomic diversity, \code{diversity = "PD"} for phylogenetic diversity, and \code{diversity = "FD"} for functional diversity.}
 
-\item{datatype}{Type of input data: individual-based abundance data (\code{datatype = "abundance"}) or sampling-unit-based incidence data (\code{datatype = "incidence_raw"}). For incidence raw data, species incidence is recorded as 0 (non-detection) or 1 (detection).}
+\item{datatype}{Type of input data: individual-based abundance data (\code{datatype = "abundance"}) or sampling-unit-based incidence data (\code{datatype = "incidence_raw"}). For each assemblage, abundance data consist of observed species abundances in an empirical sample of individuals (the reference sample). For incidence raw data, the reference sample consists of species detection/non-detection records across multiple sampling units within each patch. Default is \code{datatype = "abundance"}.}
 
-\item{PDtree}{Required when \code{diversity = "PD"}. A phylogenetic tree (an R \code{phylo} object) spanning all observed species across the input data. The tree can be imported from a file in Newick format.}
+\item{PDtree}{Required when \code{diversity = "PD"}. An ultrametric phylogenetic tree (an R \code{phylo} object) spanning all observed species across the datasets is required in addition to species abundance or incidence data. The tree can be imported from a file in Newick format. Species names in the phylogenetic tree must exactly match those in the corresponding species abundance or incidence data.}
 
-\item{PDreftime}{Argument only for \code{diversity = "PD"} and \code{PDtype = "meanPD"}. A numerical value specifying a fixed reference time for phylogenetic diversity. Default is \code{PDreftime = NULL}, in which case the root age of the phylogenetic tree spanning the pooled observed species is used.}
+\item{PDreftime}{Argument only for \code{diversity = "PD"} and \code{PDtype = "meanPD"}. A positive numerical value specifying the reference time for phylogenetic diversity. By default (\code{PDreftime = NULL}), the reference time is set to the depth of the phylogenetic tree (i.e., the age of the root).}
 
-\item{PDtype}{Argument only for \code{diversity = "PD"}. Specifies the phylogenetic diversity measure: \code{PDtype = "meanPD"} for the effective number of equally divergent lineages at a specified reference time, or \code{PDtype = "AUC"} for an overall measure obtained by integrating and averaging mean phylogenetic diversity over all reference times from zero to the root age of the phylogenetic tree. Default is \code{PDtype = "AUC"}.}
+\item{PDtype}{Argument only for \code{diversity = "PD"}. Specifies the phylogenetic diversity measure: \code{PDtype = "meanPD"} for the effective number of lineages with a lineage length equal to the specified reference time, or \code{PDtype = "AUC"} for an overall measure obtained by integrating and averaging mean phylogenetic diversity over all plausible reference times, ranging from zero to the root age of the phylogenetic tree. Default is \code{PDtype = "AUC"}.}
 
-\item{FDdistM}{Required when \code{diversity = "FD"}. A species pairwise distance matrix covering all species observed across the input data.}
+\item{FDdistM}{Required when \code{diversity = "FD"}. A species pairwise distance matrix computed from species traits or other characteristics is required in addition to species abundance or incidence data. The matrix must cover all observed species, and its row and column names must match the observed species column names in the data. Distances must be symmetric, finite, between 0 and 1, with a zero diagonal.}
 
-\item{FDtype}{Argument only for \code{diversity = "FD"}. Specifies the functional diversity measure: \code{FDtype = "tau_value"} for FD at a specified threshold of functional distinctiveness, or \code{FDtype = "AUC"} for an overall FD measure obtained by integrating the tau-profile over threshold values from 0 to 1. Default is \code{FDtype = "AUC"}.}
+\item{FDtype}{Argument only for \code{diversity = "FD"}. Specifies the functional diversity measure: \code{FDtype = "tau_value"} for FD at a specified threshold of functional distinctiveness (distances exceeding the threshold are truncated to that threshold), or \code{FDtype = "AUC"} for an overall FD measure obtained by integrating the FD curve over all plausible values of tau, ranging from 0 to 1. Default is \code{FDtype = "AUC"}.}
 
-\item{FDtau}{Argument only for \code{diversity = "FD"} and \code{FDtype = "tau_value"}. A numeric value between 0 and 1 specifying the threshold of functional distinctiveness used to compute FD. If \code{FDtau = NULL} (default), the threshold is set to the mean pairwise functional distance between two individuals randomly selected from the pooled data across the input data (i.e., Rao\'s quadratic entropy).}
+\item{FDtau}{Argument only for \code{diversity = "FD"} and \code{FDtype = "tau_value"}. A numerical value between 0 and 1 specifying the threshold of functional distinctiveness. Any functional distance between a pair of species that exceeds Tau is truncated to Tau. By default (\code{FDtau = NULL}), Tau is set to dmean, which represents the mean distance between any two individuals randomly selected from the pooled data across all sites and treatments.}
 }
 \value{
 A list containing two components:
 \itemize{
-  \item \code{DataInfo}: a data.frame containing basic data information for each study/site and treatment combination. Both the pooled assemblage (gamma reference sample) and joint assemblage (alpha reference sample) are included.
+  \item \code{DataInfo}: a data frame displaying basic data information for each study/site and treatment combination, including the pooled assemblage (gamma reference sample) and the joint assemblage (alpha reference sample).
 
-  \item \code{Summary_Coverage}: a data.frame summarizing the sample coverage of the alpha reference samples at twice the reference sample size. The five reported values are the minimum, 25th percentile, median, 75th percentile, and maximum coverage, denoted by \code{C_Min}, \code{C_25quantile}, \code{C_50quantile}, \code{C_75quantile}, and \code{C_Max}, respectively.
+  \item \code{Summary_Coverage}: a data frame summarizing the TD-based estimated sample coverage attained by extrapolating each alpha reference sample to twice its original sample size. The five reported values are the minimum (\code{C_Min}), 25th percentile (\code{C_25quantile}), median (\code{C_50quantile}), 75th percentile (\code{C_75quantile}), and maximum (\code{C_Max}).
 }
 
-For abundance data, alpha coverage in \code{Summary_Coverage} is based on \code{SC(2n)} of the joint assemblage. For incidence data, alpha coverage is based on \code{SC(2T)} of the joint assemblage.
+The coverage columns in \code{DataInfo} describe the selected diversity dimension as returned by the underlying estimator. Regardless of the selected diversity dimension, for abundance data, alpha coverage in \code{Summary_Coverage} is based on \code{SC(2n)} of the joint assemblage. For incidence data, alpha coverage is based on \code{SC(2T)} of the joint assemblage.
 
-For abundance data, basic information in \code{DataInfo} shared by TD, PD and FD includes study/site name (\code{Site}), treatment name
-(\code{Treatment}), pooled/joint assemblage (\code{Assemblage}), sample size (\code{n}), observed species richness (\code{S.obs}), sample coverage estimate
-of the reference sample (\code{SC(n)}), and sample coverage estimate for twice the reference sample size (\code{SC(2n)}). Other additional information is given below.
+For abundance data, the basic information in \code{DataInfo} shared by TD, PD, and FD includes:
+\describe{
+  \item{Site}{The individual study sites (e.g., B04, B05).}
+  \item{Treatment}{The treatment condition (e.g., Enhanced or Control).}
+  \item{Assemblage}{Pooled assemblage (for gamma diversity) or Joint assemblage (for alpha diversity).}
+  \item{n}{The number of observed individuals in the reference sample (reference sample size).}
+  \item{S.obs}{The number of observed species in the reference sample.}
+  \item{SC(n)}{The estimated sample coverage in the reference sample.}
+  \item{SC(2n)}{The estimated sample coverage for an extrapolated sample of twice the reference sample size.}
+}
+Additional information for each diversity dimension is described below.
 
 \itemize{
-  \item TD: the first five species abundance frequency counts in the reference sample (\code{f1-f5}).
-  \item PD (\code{PDtype = "meanPD"}): the observed phylogenetic diversity (\code{PD.obs}), representing the total observed branch length; the observed mean phylogenetic diversity (\code{meanPD.obs}), calculated as \code{PD.obs / Reftime}; the numbers of singletons (\code{f1*}) and doubletons (\code{f2*}) in the node/branch abundance set; their corresponding total branch lengths (\code{g1} and \code{g2}); and the reference time (\code{Reftime}). If \code{PDreftime = NULL}, the root age of the phylogenetic tree spanning the pooled observed species is used.
-  \item PD (\code{PDtype = "AUC"}): the integration end time (\code{Tmax}) for AUC-based phylogenetic diversity, corresponding to the root age of the phylogenetic tree spanning the pooled observed species. The integration starts at zero.
-  \item FD (\code{FDtype = "AUC"}): the minimum distance (\code{dmin}) and maximum distance (\code{dmax}) among all non-diagonal elements in the distance matrix, and the mean distance between any two individuals randomly selected from the dataset (\code{dmean}).
-  \item FD (\code{FDtype = "tau_value"}): the number of singletons (\code{a1*}) and doubletons (\code{a2*}) among the functionally indistinct set at the specified threshold level \code{Tau}, as well as the total contribution of singletons (\code{h1}) and doubletons (\code{h2}) at the specified threshold level \code{Tau}.
+  \item TD: The first five species abundance frequency counts in the reference sample (\code{f1-f5}, e.g., f1 = number of singletons, f2 = number of doubletons).
+  \item PD (\code{PDtype = "meanPD"}): The observed phylogenetic diversity (\code{PD.obs}), representing the total observed branch length; the observed mean phylogenetic diversity (\code{meanPD.obs}), calculated as \code{PD.obs / Reftime}; the numbers of singletons (\code{f1*}) and doubletons (\code{f2*}) in the node/branch abundance set; their corresponding total branch lengths (\code{g1} and \code{g2}); and the reference time (\code{Reftime}). If \code{PDreftime = NULL}, the depth of the phylogenetic tree pruned to species observed across all input sites and treatments is used as the common reference time for all sites and treatments.
+  \item PD (\code{PDtype = "AUC"}): The upper integration limit (\code{Tmax}) for AUC-based phylogenetic diversity, corresponding to the root age of the phylogenetic tree spanning the pooled observed species. The lower integration limit is fixed at zero.
+  \item FD (\code{FDtype = "AUC"}): The minimum distance (\code{dmin}) among all non-diagonal elements in the species pairwise distance matrix; the mean distance (\code{dmean}) between any two individuals randomly selected from the pooled data; and the maximum pairwise distance (\code{dmax}) among species in the distance matrix.
+  \item FD (\code{FDtype = "tau_value"}): The numbers of singletons (\code{a1*}) and doubletons (\code{a2*}) in the functional abundances at the specified threshold of functional distinctiveness (\code{Tau}), as well as the total contributions of functional singletons (\code{h1}) and doubletons (\code{h2}) at that threshold.
 }
 
 
-For incidence data, the basic information for TD in \code{DataInfo} includes
-study/site name (\code{Site}), treatment name (\code{Treatment}),
-pooled/joint assemblage (\code{Assemblage}), number of sampling units
-(\code{T}), total number of incidences (\code{U}), observed species richness
-(\code{S.obs}), sample coverage estimate of the reference sample
-(\code{SC(T)}), sample coverage estimate for twice the reference sample size
-(\code{SC(2T)}), and the first five species incidence frequency counts
-(\code{Q1-Q5}) in the reference sample. For PD and FD, the output is
-similar to that for abundance data.
+For incidence raw data, the basic information in \code{DataInfo} shared by TD, PD, and FD includes Site, Treatment, Assemblage, and S.obs as described above, together with:
+\describe{
+  \item{T}{The number of sampling units in the reference sample (reference sample size for incidence data).}
+  \item{U}{The total number of incidences in the reference sample.}
+  \item{SC(T)}{The estimated sample coverage in the reference sample.}
+  \item{SC(2T)}{The estimated sample coverage for an extrapolated sample of twice the reference sample size.}
+}
+For TD, the output also includes the first five species incidence frequency counts in the reference sample (\code{Q1-Q5}). For PD and FD, additional output information is analogous to that described above for abundance data.
 }
 \description{
-Data information and alpha-coverage summary for reference samples
-\code{DataInfobeta3Dmeta()} provides basic data information for each study/site and treatment combination, including the pooled assemblage (gamma reference sample) and the joint assemblage (alpha reference sample). The function also summarizes the estimated sample coverage of the alpha reference samples at twice the reference sample size across all study/site and treatment combinations.
+\code{DataInfobeta3Dmeta()} displays basic data information for each reference sample for taxonomic (TD), phylogenetic (PD), and functional (FD) diversity. The output includes sample size, observed species richness, estimated sample coverage, and additional information specific to the selected diversity dimension. For each study/site and treatment combination, the output includes the pooled assemblage (for gamma diversity) and the joint assemblage (for alpha diversity).
+}
+\details{
+Regardless of the selected diversity dimension (TD, PD, or FD), the function also summarizes TD-based estimated sample coverage of the alpha reference samples at twice the reference sample size across all study/site and treatment combinations.
 }
 \examples{
-## (Data Information) Taxonomic diversity for abundance data
-# See Examples 1 and 2 in the iNEXT.meta vignette for the Spider TD analyses.
-
+## Examples 1 and 3: Taxonomic diversity for abundance data
 data("Spider")
-info_TD_abu <- DataInfobeta3Dmeta(data = Spider,
-                                         diversity = 'TD',
-                                         datatype = 'abundance')
-info_TD_abu$DataInfo
+info_TD_abu <- DataInfobeta3Dmeta(
+  data = Spider, diversity = "TD", datatype = "abundance")
+head(info_TD_abu$DataInfo)
 info_TD_abu$Summary_Coverage
 
-
-## (Data Information) Taxonomic diversity for incidence data
-# See Examples 3 and 4 in the iNEXT.meta vignette for the Hoverfly TD analyses.
-
+## Examples 2 and 4: Taxonomic diversity for incidence_raw data
 data("Hoverfly")
-info_TD_inc <- DataInfobeta3Dmeta(data = Hoverfly,
-                                         diversity = 'TD',
-                                         datatype = 'incidence_raw')
-info_TD_inc$DataInfo
+info_TD_inc <- DataInfobeta3Dmeta(
+  data = Hoverfly, diversity = "TD", datatype = "incidence_raw")
+head(info_TD_inc$DataInfo)
 info_TD_inc$Summary_Coverage
 
 \donttest{
-## (Data Information) Mean phylogenetic diversity for abundance data
-# See the PD section of the iNEXT.meta vignette for an overview of meanPD and AUC.
-
-data("Spider")
-data("Spider_tree")
-info_meanPD_abu <- DataInfobeta3Dmeta(data = Spider,
-                                  diversity = 'PD', datatype = 'abundance',
-                                  PDtree = Spider_tree, PDtype = "meanPD")
-info_meanPD_abu$DataInfo
-info_meanPD_abu$Summary_Coverage
-
-
-## (Data Information) Phylogenetic diversity (AUC) for abundance data
-# See Example 5 in the iNEXT.meta vignette for the Spider PD AUC analysis.
-
-data("Spider")
-data("Spider_tree")
-info_PDAUC_abu <- DataInfobeta3Dmeta(data = Spider,
-                                  diversity = 'PD', datatype = 'abundance',
-                                  PDtree = Spider_tree, PDtype = "AUC")
-info_PDAUC_abu$DataInfo
-info_PDAUC_abu$Summary_Coverage
-
-## (Data Information) Mean phylogenetic diversity for incidence data
-# See the PD section of the iNEXT.meta vignette for the available PD measures.
-
+## Example 5: Analyze the demo incidence data (Hoverfly) for phylogenetic diversity using the "Ratio" criterion
 data("Hoverfly")
 data("Hoverfly_tree")
-info_meanPD_inc <- DataInfobeta3Dmeta(data = Hoverfly,
-                                  diversity = 'PD', datatype = 'incidence_raw',
-                                  PDtree = Hoverfly_tree, PDtype = "meanPD")
-info_meanPD_inc$DataInfo
-info_meanPD_inc$Summary_Coverage
+info_PD_AUC_inc <- DataInfobeta3Dmeta(
+  data = Hoverfly, diversity = "PD", datatype = "incidence_raw",
+  PDtree = Hoverfly_tree, PDtype = "AUC")
+head(info_PD_AUC_inc$DataInfo)
+info_PD_AUC_inc$Summary_Coverage
 
-## (Data Information) Phylogenetic diversity (AUC) for incidence data
-# See Example 5 in the iNEXT.meta vignette for a PD AUC example using Spider.
-
-data("Hoverfly")
-data("Hoverfly_tree")
-info_PDAUC_inc <- DataInfobeta3Dmeta(data = Hoverfly,
-                                  diversity = 'PD', datatype = 'incidence_raw',
-                                  PDtree = Hoverfly_tree, PDtype = "AUC")
-info_PDAUC_inc$DataInfo
-info_PDAUC_inc$Summary_Coverage
-
-## (Data Information) Functional diversity for abundance data under a specified threshold level
-# See the FD section of the iNEXT.meta vignette for tau_value and AUC definitions.
-
-data("Spider")
-data("Spider_distM")
-info_FDtau_abu <- DataInfobeta3Dmeta(data = Spider,
-                                     diversity = 'FD', datatype = 'abundance',
-                                     FDdistM = Spider_distM, FDtype = "tau_value", FDtau = NULL)
-info_FDtau_abu$DataInfo
-info_FDtau_abu$Summary_Coverage
-
-
-## (Data Information) Functional diversity for abundance data when all
-## threshold levels from 0 to 1 are considered
-# See Example 6 in the iNEXT.meta vignette for the Spider FD AUC analysis.
-
-data("Spider")
-data("Spider_distM")
-info_FDAUC_abu <- DataInfobeta3Dmeta(data = Spider,
-                                     diversity = 'FD', datatype = 'abundance',
-                                     FDdistM = Spider_distM, FDtype = "AUC")
-info_FDAUC_abu$DataInfo
-info_FDAUC_abu$Summary_Coverage
-
-
-## (Data Information) Functional diversity for incidence data under a specified threshold level
-# See the FD section of the iNEXT.meta vignette for tau_value and AUC definitions.
-
+## Example 6: Analyze the demo incidence data (Hoverfly) for functional diversity using the "Ratio" criterion
 data("Hoverfly")
 data("Hoverfly_distM")
-info_FDtau_inc <- DataInfobeta3Dmeta(data = Hoverfly,
-                                     diversity = 'FD', datatype = 'incidence_raw',
-                                     FDdistM = Hoverfly_distM, FDtype = "tau_value", FDtau = NULL)
+info_FD_AUC_inc <- DataInfobeta3Dmeta(
+  data = Hoverfly, diversity = "FD", datatype = "incidence_raw",
+  FDdistM = Hoverfly_distM, FDtype = "AUC")
+head(info_FD_AUC_inc$DataInfo)
+info_FD_AUC_inc$Summary_Coverage
 
-info_FDtau_inc$DataInfo
-info_FDtau_inc$Summary_Coverage
 
-
-## (Data Information) Functional diversity for incidence data when all
-## threshold levels from 0 to 1 are considered
-# See Example 6 in the iNEXT.meta vignette for an FD AUC example using Spider.
-
-data("Hoverfly")
-data("Hoverfly_distM")
-info_FDAUC_inc <- DataInfobeta3Dmeta(data = Hoverfly,
-                                     diversity = 'FD', datatype = 'incidence_raw',
-                                     FDdistM = Hoverfly_distM, FDtype = "AUC")
-                                     
-info_FDAUC_inc$DataInfo
-info_FDAUC_inc$Summary_Coverage
 }
 }
